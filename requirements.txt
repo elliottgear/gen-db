@@ -1,3 +1,5 @@
 # Runtime dependencies, pinned exactly. Each one is listed with its reason in README.md
 # (Dependencies). Railway installs this file automatically.
 tzdata==2026.6
+Pillow==13.0.0
+pillow-heif==1.9.0

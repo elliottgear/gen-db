@@ -46,13 +46,15 @@ def test_unicode_filename_downloads(tech, gen):
     att = g['attachments'][-1]
     assert att['filename'] == name
     res, payload = tech.request('GET', att['url'])
-    assert (res.status, payload) == (200, PNG)
+    assert res.status == 200 and payload.startswith(b'\x89PNG')
     assert "filename*=UTF-8''" in res.getheader('Content-Disposition')
 
 
 def test_declared_content_type_is_ignored_in_favour_of_the_file_itself(tech, gen):
     status, g = tech.upload(gen['id'], 'IMG_0001.HEIC', helpers.HEIC, 'application/octet-stream')
-    assert status == 200 and g['attachments'][-1]['contentType'] == 'image/heic'
+    # Recognised as HEIC by its bytes, then stored as a JPEG every browser can show (see test_photos.py).
+    assert status == 200 and g['attachments'][-1]['contentType'] == 'image/jpeg'
+    assert g['attachments'][-1]['filename'] == 'IMG_0001.jpg'
 
 
 @pytest.mark.parametrize('filename, data, message', [
@@ -72,7 +74,7 @@ def test_upload_to_missing_generator(tech, uploads_dir):
 
 
 def test_size_limit_is_checked_before_reading_the_body(tech, gen, monkeypatch):
-    monkeypatch.setattr(server, 'MAX_UPLOAD_BYTES', 1000)
+    monkeypatch.setattr(server, 'MAX_UPLOAD_BYTES', 100)
     body, ctype = multipart_body([('file', 'a.png', 'image/png', PNG)])
     res, payload = tech.request('POST', f"/api/generators/{gen['id']}/attachments", raw=body,
                                 headers={'Content-Type': ctype})
@@ -83,27 +85,30 @@ def test_non_multipart_upload_is_400(tech, gen):
     assert tech.json('POST', f"/api/generators/{gen['id']}/attachments", {'file': 'x'})[0] == 400
 
 
+DOC = helpers.PDF + bytes(range(256)) * 4  # files that aren't photos are stored byte for byte
+
+
 class TestRange:
     @pytest.fixture
     def url(self, tech, gen):
-        return tech.upload(gen['id'], 'pic.png', PNG)[1]['attachments'][-1]['url']
+        return tech.upload(gen['id'], 'doc.pdf', DOC)[1]['attachments'][-1]['url']
 
     def test_partial_content(self, tech, url):
         res, payload = tech.request('GET', url, headers={'Range': 'bytes=8-15'})
-        assert (res.status, payload) == (206, PNG[8:16])
-        assert res.getheader('Content-Range') == f'bytes 8-15/{len(PNG)}'
+        assert (res.status, payload) == (206, DOC[8:16])
+        assert res.getheader('Content-Range') == f'bytes 8-15/{len(DOC)}'
         assert res.getheader('Content-Length') == '8'
 
     def test_suffix_range(self, tech, url):
-        assert tech.request('GET', url, headers={'Range': 'bytes=-4'})[1] == PNG[-4:]
+        assert tech.request('GET', url, headers={'Range': 'bytes=-4'})[1] == DOC[-4:]
 
     def test_unsatisfiable(self, tech, url):
-        res, _ = tech.request('GET', url, headers={'Range': f'bytes={len(PNG)}-'})
-        assert res.status == 416 and res.getheader('Content-Range') == f'bytes */{len(PNG)}'
+        res, _ = tech.request('GET', url, headers={'Range': f'bytes={len(DOC)}-'})
+        assert res.status == 416 and res.getheader('Content-Range') == f'bytes */{len(DOC)}'
 
     def test_multi_range_falls_back_to_the_whole_file(self, tech, url):
         res, payload = tech.request('GET', url, headers={'Range': 'bytes=0-1,4-5'})
-        assert (res.status, payload) == (200, PNG)
+        assert (res.status, payload) == (200, DOC)
 
 
 def test_missing_file_on_disk_is_404(tech, gen, uploads_dir):

@@ -36,6 +36,15 @@ def test_uploads_need_the_upload_permission(viewer, make_generator):
     assert viewer.upload(gen['id'], 'a.png', b'\x89PNG\r\n\x1a\n')[0] == 403
 
 
+def test_visit_photos_need_the_upload_permission(viewer, serviced_generator):
+    from tests.helpers import JPEG, multipart_body
+    _, hist_id = serviced_generator
+    body, ctype = multipart_body([('file', 'a.jpg', 'image/jpeg', JPEG)])
+    status, out = viewer.json('POST', f'/api/service-records/{hist_id}/photos?clientId=6f1c6ad2-6a43-4c55-9e64-2f3f4a8f9b10',
+                              raw=body, headers={'Content-Type': ctype})
+    assert status == 403 and server.PERMISSIONS['attachments.upload'] in out['error']
+
+
 def test_reads_are_open_to_every_signed_in_role(viewer, make_generator):
     gen = make_generator()
     for path in ('/api/customers', '/api/generators', f"/api/generators/{gen['id']}",

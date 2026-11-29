@@ -26,12 +26,13 @@ import unicodedata
 import uuid
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlsplit
 
 import appointment_requests
 import checklist
 import geocoding
 import notifications
+import photos
 import turnstile
 from core import (EMAIL_RE, LOCAL_TZ, LONG_TEXT, MAX_ID, SHORT_TEXT, ApiError,  # noqa: F401 (re-exported)
                   _local_now, _timestamp, _today, audit, bool_field, check_not_stale, date_field, id_field, mask_email,
@@ -57,6 +58,7 @@ HOST = os.environ.get('HOST') or ('0.0.0.0' if 'PORT' in os.environ else '127.0.
 UPLOADS_DIR = os.environ.get('UPLOADS_DIR') or os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), 'uploads')
 os.makedirs(UPLOADS_DIR, exist_ok=True)
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
+MAX_PHOTO_BYTES = 20 * 1024 * 1024  # one visit photo (the phone sends ~1MB; a raw HEIC fallback a few MB)
 MAX_JSON_BYTES = 1024 * 1024
 REQUEST_TIMEOUT_SECONDS = 30
 STREAM_CHUNK = 64 * 1024
@@ -386,8 +388,44 @@ def _migration_12(conn):
                       'Starting list. Ranges are provisional until the team confirms them.'))
 
 
+ATTACHMENT_SLOTS = ('gen_overview', 'gen_nameplate', 'ats_overview', 'ats_nameplate',
+                    'controller', 'battery', 'fuel', 'access')
+
+
+def _migration_13(conn):
+    # v0.11.0: photos taken at a visit, sent from the phone's outbox.
+    # - generator_attachments: the photo slot (used from v0.12.0), the service record and checklist item a
+    #   visit photo belongs to, the phone's id for the photo (so a retried upload never stores it twice),
+    #   the stored file's sha256 and size in pixels, and which later photo replaced it. Older rows: NULL.
+    # - generator_history.expected_photos: the photos a record said were coming (JSON
+    #   [{clientId, checklistItem|slot}]), so the office can see which never arrived.
+    # (init_db creates both tables before migrating; the guard is for minimal databases in tests.)
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if 'generator_history' in tables:
+        _add_column(conn, 'generator_history', 'expected_photos', 'TEXT')
+    if 'generator_attachments' not in tables:
+        return
+    slots = ', '.join(f"'{s}'" for s in ATTACHMENT_SLOTS)
+    for column, decl in (('slot', f'TEXT CHECK (slot IS NULL OR slot IN ({slots}))'),
+                         ('service_record_id', 'INTEGER REFERENCES generator_history(id) ON DELETE SET NULL'),
+                         ('checklist_item', 'TEXT'),
+                         ('client_id', 'TEXT'),
+                         ('sha256', 'TEXT'),
+                         ('width', 'INTEGER'),
+                         ('height', 'INTEGER'),
+                         ('replaced_at', 'TEXT'),
+                         ('replaced_by', 'INTEGER REFERENCES generator_attachments(id) ON DELETE SET NULL')):
+        _add_column(conn, 'generator_attachments', column, decl)
+    conn.executescript('''
+        CREATE UNIQUE INDEX IF NOT EXISTS attachments_client_id ON generator_attachments (client_id)
+            WHERE client_id IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS attachments_generator_slot ON generator_attachments (generator_id, slot);
+        CREATE INDEX IF NOT EXISTS attachments_service_record ON generator_attachments (service_record_id);
+    ''')
+
+
 MIGRATIONS = [_migration_1, _migration_2, _migration_3, _migration_4, _migration_5, _migration_6, _migration_7,
-              _migration_8, _migration_9, _migration_10, _migration_11, _migration_12]
+              _migration_8, _migration_9, _migration_10, _migration_11, _migration_12, _migration_13]
 
 
 def _migrate(conn):
@@ -817,7 +855,35 @@ def _checklist_json(h):
             'followUpNote': h['follow_up_note'] or ''}
 
 
+PHOTOS_OVERDUE_DAYS = 3  # a record whose photos haven't all arrived after this goes on the office's list
+
+
+def _photos_json(h, arrived_ids):
+    """What a service record said was coming, and what has arrived. {} when it expected nothing."""
+    if h['event'] != 'Serviced' or not h['expected_photos']:
+        return {}
+    expected = json.loads(h['expected_photos'])
+    if not expected:
+        return {}
+    missing = [p for p in expected if p['clientId'] not in arrived_ids]
+    overdue = False
+    if missing and h['created_at']:
+        age = _local_now() - datetime.datetime.fromisoformat(h['created_at'])
+        overdue = age >= datetime.timedelta(days=PHOTOS_OVERDUE_DAYS)
+    return {'photos': {'expected': len(expected), 'arrived': len(expected) - len(missing),
+                       'missing': missing, 'overdue': overdue}}
+
+
+def attachment_json(a):
+    return {'id': a['id'], 'filename': a['original_filename'], 'contentType': a['content_type'],
+            'kind': a['kind'], 'sizeBytes': a['size_bytes'], 'uploadedBy': a['uploaded_by'] or '',
+            'uploadedAt': a['uploaded_at'], 'url': f"/api/attachments/{a['id']}/file",
+            'slot': a['slot'], 'serviceRecordId': a['service_record_id'], 'checklistItem': a['checklist_item'],
+            'width': a['width'], 'height': a['height'], 'sha256': a['sha256'] or '', 'replacedAt': a['replaced_at'] or ''}
+
+
 def generator_row_to_json(row, history_rows, attachment_rows=()):
+    arrived = {a['client_id'] for a in attachment_rows if a['client_id']}
     return {
         'id': row['id'],
         'customerId': row['customer_id'],
@@ -837,15 +903,11 @@ def generator_row_to_json(row, history_rows, attachment_rows=()):
             {'id': h['id'], 'date': h['date'] or '', 'event': h['event'], 'detail': h['detail'], 'by': h['created_by'] or '',
              'invoiced': bool(h['invoiced']), 'invoicedBy': h['invoiced_by'] or '', 'invoicedAt': h['invoiced_at'] or '',
              'notes': h['notes'] or '', 'nextServiceDate': h['next_service_date'] or '',
-             'updatedBy': h['updated_by'] or '', 'updatedAt': h['updated_at'] or '', **_checklist_json(h)}
+             'updatedBy': h['updated_by'] or '', 'updatedAt': h['updated_at'] or '', **_checklist_json(h),
+             **_photos_json(h, arrived)}
             for h in history_rows
         ],
-        'attachments': [
-            {'id': a['id'], 'filename': a['original_filename'], 'contentType': a['content_type'],
-             'kind': a['kind'], 'sizeBytes': a['size_bytes'], 'uploadedBy': a['uploaded_by'] or '',
-             'uploadedAt': a['uploaded_at'], 'url': f"/api/attachments/{a['id']}/file"}
-            for a in attachment_rows
-        ],
+        'attachments': [attachment_json(a) for a in attachment_rows],
     }
 
 
@@ -1160,6 +1222,52 @@ def _checklist_values(conn, body, version_id, service_date):
     return version['id'], json.dumps(answers), int(flagged), json.dumps(reasons)
 
 
+MAX_RECORD_PHOTOS = 40
+
+
+def _expected_photos(body, version_id, conn):
+    """The `photos` a new record says will follow it: [{clientId, checklistItem}] (JSON text, or None).
+    Each problem photo must belong to an item of the record's checklist."""
+    raw = body.get('photos')
+    if raw is None:
+        return None
+    require(isinstance(raw, list), 400, 'photos must be a list.')
+    require(len(raw) <= MAX_RECORD_PHOTOS, 400, f'At most {MAX_RECORD_PHOTOS} photos per visit.')
+    version = checklist.get_version(conn, version_id) if version_id else None
+    keys = {i['key'] for i in version['items']} if version else set()
+    out, seen = [], set()
+    for p in raw:
+        require(isinstance(p, dict), 400, 'Each photo must be an object.')
+        client_id = uuid_field(p, 'clientId', 'Photo id')
+        require(client_id and client_id not in seen, 400, 'Each photo needs its own id.')
+        seen.add(client_id)
+        item = text_field(p, 'checklistItem', 'Checklist item')
+        require(item in keys, 400, 'A photo belongs to an item of this visit’s checklist.')
+        out.append({'clientId': client_id, 'checklistItem': item})
+    return json.dumps(out) if out else None
+
+
+def mark_photos_lost(conn, hist_id, body, user):
+    """The office gives up on photos a record said were coming but never arrived (the phone was lost or
+    wiped): they leave the record's list, so it stops showing as waiting. Audited with what was dropped."""
+    write_lock(conn)
+    rec = conn.execute("SELECT * FROM generator_history WHERE id=? AND event='Serviced'", (hist_id,)).fetchone()
+    require(rec, 404, 'Service record not found.')
+    ids = body.get('clientIds')
+    require(isinstance(ids, list) and ids, 400, 'clientIds must be a non-empty list.')
+    ids = {uuid_field({'id': i}, 'id', 'Photo id') for i in ids}
+    arrived = {r['client_id'] for r in conn.execute(
+        'SELECT client_id FROM generator_attachments WHERE service_record_id=? AND client_id IS NOT NULL', (hist_id,))}
+    expected = json.loads(rec['expected_photos'] or '[]')
+    lost = [p for p in expected if p['clientId'] in ids and p['clientId'] not in arrived]
+    require(lost, 400, 'None of those photos are still missing.')
+    keep = [p for p in expected if p not in lost]
+    conn.execute('UPDATE generator_history SET expected_photos=? WHERE id=?', (json.dumps(keep) if keep else None, hist_id))
+    audit(conn, user, 'photos_lost', 'service_record', hist_id, json.dumps(lost))
+    conn.commit()
+    return get_generator(conn, rec['generator_id'])
+
+
 def add_service_record(conn, gen_id, body, user):
     """Logs a visit. A repeat of the same `clientId` (a retry from a phone that lost the answer) returns the
     record already saved, with no second record and no second email."""
@@ -1177,6 +1285,7 @@ def add_service_record(conn, gen_id, body, user):
     version_id = id_field(body, 'checklistVersion', 'Checklist version is required.') \
         if body.get('answers') is not None else None
     version_id, answers, flagged, reasons = _checklist_values(conn, body, version_id, service_date)
+    expected_photos = _expected_photos(body, version_id, conn)
     detail = _service_detail(notes, next_service_date)
     # A backdated visit (catch-up data entry) is recorded in history but mustn't roll the schedule backwards.
     if not row['last_service_date'] or service_date >= row['last_service_date']:
@@ -1186,7 +1295,8 @@ def add_service_record(conn, gen_id, body, user):
         )
     hist_id = add_history(conn, gen_id, service_date, 'Serviced', detail, user, notes, next_service_date)
     conn.execute('UPDATE generator_history SET checklist_version_id=?, checklist_answers=?, needs_follow_up=?, '
-                 'follow_up_reasons=? WHERE id=?', (version_id, answers, flagged, reasons, hist_id))
+                 'follow_up_reasons=?, expected_photos=? WHERE id=?',
+                 (version_id, answers, flagged, reasons, expected_photos, hist_id))
     _remember_save(conn, key, user, 'service_record.create', hist_id)
     conn.commit()
     cust = conn.execute('SELECT * FROM customers WHERE id=?', (row['customer_id'],)).fetchone()
@@ -1666,6 +1776,7 @@ ROUTES = [
     ('DELETE', re.compile(r'^/api/service-records/(\d+)$'), lambda conn, m, body, user: delete_service_record(conn, int(m.group(1)), user), 'service.log'),
     ('POST', re.compile(r'^/api/service-records/(\d+)/invoice$'), lambda conn, m, body, user: set_invoiced(conn, int(m.group(1)), body, user), 'service.invoice'),
     ('POST', re.compile(r'^/api/service-records/(\d+)/follow-up$'), lambda conn, m, body, user: set_follow_up(conn, int(m.group(1)), body, user), 'service.follow_up'),
+    ('POST', re.compile(r'^/api/service-records/(\d+)/photos/lost$'), lambda conn, m, body, user: mark_photos_lost(conn, int(m.group(1)), body, user), 'service.follow_up'),
     ('GET', re.compile(r'^/api/checklist-versions$'), lambda conn, m, body, user: checklist.list_versions(conn), None),
     ('DELETE', re.compile(r'^/api/attachments/(\d+)$'), lambda conn, m, body, user: delete_attachment(conn, int(m.group(1)), user), 'attachments.delete'),
 
@@ -1682,6 +1793,7 @@ ROUTES = [
 
 # Routes that stream request/response bodies themselves instead of returning JSON-able results.
 UPLOAD_ROUTE = re.compile(r'^/api/generators/(\d+)/attachments$')
+RECORD_PHOTO_ROUTE = re.compile(r'^/api/service-records/(\d+)/photos$')
 FILE_ROUTE = re.compile(r'^/api/attachments/(\d+)/file$')
 
 SECURITY_HEADERS = [
@@ -1846,21 +1958,25 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
             upload_match = UPLOAD_ROUTE.match(path) if method == 'POST' else None
+            photo_match = RECORD_PHOTO_ROUTE.match(path) if method == 'POST' else None
             file_match = FILE_ROUTE.match(path) if method == 'GET' else None
             route = None
-            if not (upload_match or file_match):
+            if not (upload_match or photo_match or file_match):
                 route = next(((pattern.match(path), fn, permission) for m, pattern, fn, permission in ROUTES
                               if m == method and pattern.match(path)), None)
                 require(route, 404, 'Not found.')
 
             # A number too big to be a row id (30 digits) is simply not found; SQLite would overflow on it.
-            matched = upload_match or file_match or route[0]
+            matched = upload_match or photo_match or file_match or route[0]
             require(all(int(g) <= MAX_ID for g in matched.groups() if g and g.isdigit()), 404, 'Not found.')
             user = get_session_user(conn, self.headers)
             require(user, 401, 'Not authenticated.')
             if upload_match:
                 require_permission(user, 'attachments.upload')
                 self._handle_upload(conn, int(upload_match.group(1)), user)
+            elif photo_match:
+                require_permission(user, 'attachments.upload')
+                self._handle_record_photo(conn, int(photo_match.group(1)), user)
             elif file_match:
                 self._handle_file(conn, int(file_match.group(1)))
             else:
@@ -1889,28 +2005,89 @@ class Handler(BaseHTTPRequestHandler):
         length = self._content_length()
         require(0 < length <= MAX_UPLOAD_BYTES, 413, 'File exceeds the 100MB upload limit.')
         require(conn.execute('SELECT id FROM generators WHERE id=?', (gen_id,)).fetchone(), 404, 'Generator not found.')
+        self._store_upload(conn, length, user, {'generator_id': gen_id})
+        self._send_json(200, get_generator(conn, gen_id))
+
+    def _store_upload(self, conn, length, user, row, images_only=False, name=None, expect_sha256=None):
+        """Streams the upload to disk, checks it, cleans photos (photos.process_image: no metadata, upright,
+        HEIC → JPEG) and inserts the attachment row with `row`'s extra columns. Returns the new id, or
+        raises sqlite3.IntegrityError (with nothing left on disk) if `row['client_id']` was stored meanwhile."""
         tmp_path = os.path.join(UPLOADS_DIR, f'.incoming-{uuid.uuid4().hex}')
+        clean_path = tmp_path + '-clean'
+        stored_filename = None
         try:
             info = receive_upload(self.rfile, length, self.headers.get('Content-Type'), tmp_path)
             filename = clean_filename(info['filename'])
             kind, ext, content_type = validate_upload(filename, info['head'])
+            require(kind == 'image' or not images_only, 400, 'Only photos can be added here.')
+            if expect_sha256:
+                if photos.sha256_file(tmp_path) != expect_sha256:
+                    raise ApiError(400, 'The photo was damaged on the way. It will be sent again.', code='damaged')
+            if kind == 'image':
+                result = photos.process_image(tmp_path, ext, clean_path)
+                os.remove(tmp_path)
+                source, ext, content_type = clean_path, result['ext'], result['content_type']
+                filename = os.path.splitext(name or filename)[0] + ext
+                sha, size, width, height = result['sha256'], result['size'], result['width'], result['height']
+            else:
+                source, sha, size, width, height = tmp_path, photos.sha256_file(tmp_path), info['size'], None, None
             stored_filename = f"{uuid.uuid4().hex}{ext}"
-            os.replace(tmp_path, os.path.join(UPLOADS_DIR, stored_filename))
+            os.replace(source, os.path.join(UPLOADS_DIR, stored_filename))
+            values = {'original_filename': filename, 'stored_filename': stored_filename, 'content_type': content_type,
+                      'kind': kind, 'size_bytes': size, 'uploaded_by': user['username'], 'uploaded_at': _today(),
+                      'sha256': sha, 'width': width, 'height': height, **row}
             try:
-                conn.execute(
-                    '''INSERT INTO generator_attachments
-                       (generator_id,original_filename,stored_filename,content_type,kind,size_bytes,uploaded_by,uploaded_at)
-                       VALUES (?,?,?,?,?,?,?,?)''',
-                    (gen_id, filename, stored_filename, content_type, kind, info['size'], user['username'], _today())
-                )
+                att_id = conn.execute(
+                    f"INSERT INTO generator_attachments ({','.join(values)}) VALUES ({','.join('?' * len(values))})",
+                    tuple(values.values())).lastrowid
                 conn.commit()
             except Exception:
+                conn.rollback()
                 _remove_files([stored_filename])
                 raise
+            return att_id
         finally:
-            if os.path.exists(tmp_path):
-                os.remove(tmp_path)
-        self._send_json(200, get_generator(conn, gen_id))
+            for path in (tmp_path, clean_path):
+                if os.path.exists(path):
+                    os.remove(path)
+
+    def _handle_record_photo(self, conn, hist_id, user):
+        """A photo a service record said was coming (its `photos` list), sent from the phone's outbox after
+        the record. `clientId` (query string) is the phone's id for the photo: a retry of one already
+        stored answers with that one (`replayed: true`) and stores nothing. Accepted after invoicing too."""
+        length = self._content_length()
+        require(0 < length <= MAX_PHOTO_BYTES, 413, 'This photo is over the 20MB limit.')
+        query = parse_qs(urlsplit(self.path).query)
+        client_id = uuid_field({'clientId': (query.get('clientId') or [''])[0]}, 'clientId', 'Photo id')
+        require(client_id, 400, 'Photo id is required.')
+        expect_sha = (self.headers.get('X-Content-SHA256') or '').strip().lower()
+        require(not expect_sha or re.fullmatch(r'[0-9a-f]{64}', expect_sha), 400, 'X-Content-SHA256 must be a SHA-256 hex digest.')
+        rec = conn.execute("SELECT * FROM generator_history WHERE id=? AND event='Serviced'", (hist_id,)).fetchone()
+        require(rec, 404, 'This service record was deleted, so its photos have nowhere to go.')
+        require((rec['created_by'] or '').lower() == user['username'].lower() or 'service.edit_any' in user['permissions'],
+                403, "Only the person who logged this visit can add its photos.")
+        expected = {p['clientId']: p for p in json.loads(rec['expected_photos'] or '[]')}
+        existing = conn.execute('SELECT * FROM generator_attachments WHERE client_id=?', (client_id,)).fetchone()
+        if not existing:
+            require(client_id in expected, 400, "This photo isn't one the service record is waiting for.")
+            p = expected[client_id]
+            item = p.get('checklistItem')
+            try:
+                self._store_upload(conn, length, user, {
+                    'generator_id': rec['generator_id'], 'service_record_id': hist_id, 'client_id': client_id,
+                    'checklist_item': item, 'slot': p.get('slot')}, images_only=True,
+                    name=f"{item or p.get('slot') or 'photo'}.jpg", expect_sha256=expect_sha or None)
+                replayed = False
+            except sqlite3.IntegrityError:  # the same photo, sent twice at once: the other copy won
+                existing = conn.execute('SELECT * FROM generator_attachments WHERE client_id=?', (client_id,)).fetchone()
+                require(existing, 500, 'Internal server error.')
+        if existing:
+            _BodyReader(self.rfile, length).drain()
+            require(existing['service_record_id'] == hist_id, 409, 'This photo id was already used for another record.')
+            replayed = True
+        att = conn.execute('SELECT * FROM generator_attachments WHERE client_id=?', (client_id,)).fetchone()
+        self._send_json(200, {**get_generator(conn, rec['generator_id']), 'attachment': attachment_json(att),
+                              'receivedSha256': expect_sha, 'replayed': replayed})
 
     def _handle_file(self, conn, att_id):
         row = conn.execute('SELECT * FROM generator_attachments WHERE id=?', (att_id,)).fetchone()

@@ -1,4 +1,6 @@
 import datetime
+import hashlib
+import json
 import os
 import sqlite3
 import sys
@@ -25,23 +27,54 @@ def archives(backup_dir):
 
 
 class TestBackup:
-    def test_archive_holds_a_consistent_db_snapshot_and_the_uploads(self, backup_env, db, uploads_dir, tmp_path):
+    def _attachment(self, db, uploads_dir, name, data, sha=None):
+        gen_id = db.execute('SELECT id FROM generators LIMIT 1').fetchone()[0]
+        with open(os.path.join(uploads_dir, name), 'wb') as f:
+            f.write(data)
+        db.execute("INSERT INTO generator_attachments (generator_id, original_filename, stored_filename, content_type, "
+                   "kind, size_bytes, uploaded_at, sha256) VALUES (?, 'a.jpg', ?, 'image/jpeg', 'image', ?, '2026-07-04', ?)",
+                   (gen_id, name, len(data), sha))
+        db.commit()
+
+    def test_archive_holds_a_consistent_db_snapshot_and_a_manifest(self, backup_env, db, uploads_dir, tmp_path):
         db.execute("INSERT INTO customers (name) VALUES ('Backed Up')")
         db.commit()  # still open (WAL) while the backup runs
-        with open(os.path.join(uploads_dir, 'photo.png'), 'wb') as f:
-            f.write(b'png-bytes')
+        self._attachment(db, uploads_dir, 'aa.jpg', b'jpeg-bytes', hashlib.sha256(b'jpeg-bytes').hexdigest())
+        open(os.path.join(uploads_dir, 'not-in-db.jpg'), 'wb').close()  # uploaded after the snapshot, say
         open(os.path.join(uploads_dir, '.incoming-partial'), 'wb').close()
-        backup.main()
+        assert backup.main() == 0
         [name] = archives(backup_env)
         with tarfile.open(backup_env / name) as tar:
-            names = set(tar.getnames())
-            assert {'gen_db.sqlite3', 'uploads/photo.png'} <= names
-            assert 'uploads/.incoming-partial' not in names
+            assert set(tar.getnames()) == {'gen_db.sqlite3', 'manifest.json'}  # files live in files/, once
+            manifest = json.load(tar.extractfile('manifest.json'))
             tar.extract('gen_db.sqlite3', tmp_path / 'restore')
+        assert [a['stored_filename'] for a in manifest['attachments']] == ['aa.jpg'] and manifest['missing'] == []
+        assert sorted(os.listdir(backup_env / 'files')) == ['aa.jpg']
+        assert (backup_env / 'files' / 'aa.jpg').read_bytes() == b'jpeg-bytes'
         restored = sqlite3.connect(str(tmp_path / 'restore' / 'gen_db.sqlite3'))
         assert restored.execute("SELECT COUNT(*) FROM customers WHERE name='Backed Up'").fetchone()[0] == 1
         assert restored.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
         restored.close()
+
+    def test_files_are_copied_once(self, backup_env, db, uploads_dir):
+        self._attachment(db, uploads_dir, 'aa.jpg', b'one')
+        backup.main()
+        copy = backup_env / 'files' / 'aa.jpg'
+        os.utime(copy, (1, 1))
+        self._attachment(db, uploads_dir, 'bb.jpg', b'two')
+        backup.main()
+        assert os.stat(copy).st_mtime == 1 and (backup_env / 'files' / 'bb.jpg').read_bytes() == b'two'
+        assert len(archives(backup_env)) == 2
+
+    def test_a_row_without_its_file_is_reported(self, backup_env, db, uploads_dir, capsys):
+        self._attachment(db, uploads_dir, 'aa.jpg', b'one')
+        self._attachment(db, uploads_dir, 'bb.jpg', b'two', sha='0' * 64)  # damaged on disk
+        os.remove(os.path.join(uploads_dir, 'aa.jpg'))
+        assert backup.main() == 1
+        assert 'aa.jpg' in capsys.readouterr().out
+        with tarfile.open(backup_env / archives(backup_env)[0]) as tar:
+            assert json.load(tar.extractfile('manifest.json'))['missing'] == ['aa.jpg', 'bb.jpg']
+        assert os.listdir(backup_env / 'files') == []
 
     def test_keeps_only_the_newest_archives(self, backup_env, monkeypatch):
         backup_env.mkdir()
@@ -73,7 +106,7 @@ class TestBackup:
         monkeypatch.setattr(backup, 'UPLOADS_DIR', str(tmp_path / 'missing'))
         backup.main()
         with tarfile.open(backup_env / archives(backup_env)[0]) as tar:
-            assert tar.getnames() == ['gen_db.sqlite3']
+            assert tar.getnames() == ['gen_db.sqlite3', 'manifest.json']
 
     def test_two_backups_at_the_same_instant_both_survive(self, backup_env, frozen_clock):
         backup.main()

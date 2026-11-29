@@ -82,12 +82,27 @@ def multipart_body(parts, boundary=None, preamble=b''):
     return b''.join(out), f'multipart/form-data; boundary={boundary}'
 
 
-PNG = b'\x89PNG\r\n\x1a\n' + bytes(range(256)) * 4
-JPEG = b'\xff\xd8\xff\xe0' + b'\x00' * 64
-GIF = b'GIF89a' + b'\x00' * 32
-WEBP = b'RIFF\x00\x00\x00\x00WEBPVP8 ' + b'\x00' * 32
+def image_bytes(fmt, size=(64, 48), color=(200, 30, 30), exif=None, **save):
+    """A real, decodable image (the server re-encodes every photo, so fakes are refused).
+    The top-left 16x16 corner is blue, to check orientation after processing."""
+    import io
+    import photos  # noqa: F401  (registers the HEIC opener)
+    from PIL import Image
+    img = Image.new('RGB', size, color)
+    img.paste((0, 0, 255), (0, 0, 16, 16))
+    out = io.BytesIO()
+    if exif is not None:
+        save['exif'] = exif.tobytes()
+    img.save(out, fmt, **save)
+    return out.getvalue()
+
+
+PNG = image_bytes('PNG')
+JPEG = image_bytes('JPEG')
+GIF = image_bytes('GIF')
+WEBP = image_bytes('WEBP')
+HEIC = image_bytes('HEIF')
 PDF = b'%PDF-1.4\n' + b'x' * 64 + b'\n%%EOF\n'
-HEIC = b'\x00\x00\x00\x18ftypheic' + b'\x00' * 32
 MP4 = b'\x00\x00\x00\x18ftypisom' + b'\x00' * 32
 MOV = b'\x00\x00\x00\x14ftypqt  ' + b'\x00' * 32
 WEBM = b'\x1a\x45\xdf\xa3' + b'\x00' * 32

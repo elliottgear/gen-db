@@ -332,3 +332,37 @@ def test_the_sign_out_warning_lists_unsent_records(page, signed_in, base, gen, n
     page.evaluate('logout()')
     expect(page.locator('#dialog-slot')).to_contain_text('1 service record is kept on this phone')
     assert native_dialogs == []
+
+
+# ------------------------------------------------------ fits the phone --
+
+MODAL_WIDTH_JS = """() => {
+  const m = document.querySelector('#modal-overlay .modal'), mr = m.getBoundingClientRect(), bad = [];
+  for (const el of m.querySelectorAll('*')) {
+    const r = el.getBoundingClientRect();
+    if (r.width && (r.right > mr.right + 0.5 || r.left < mr.left - 0.5))
+      bad.push(`${el.tagName.toLowerCase()}#${el.id}.${[...el.classList].join('.')} ${Math.round(r.left - mr.left)}..${Math.round(r.right - mr.left)}`);
+  }
+  return {client: m.clientWidth, scroll: m.scrollWidth, overflowX: getComputedStyle(m).overflowX, bad: bad.slice(0, 5)};
+}"""
+
+
+@pytest.mark.parametrize('open_js', [
+    'openServiceForm({presetGenId: GEN})',
+    "openModal({type: 'generator', editId: GEN})",
+    "openModal({type: 'customer', editId: CUST})",
+    "openModal({type: 'generator-detail', genId: GEN})",
+    "openModal({type: 'service-record-detail', historyId: REC})",
+], ids=['service-form', 'generator-form', 'customer-form', 'generator-detail', 'record-detail'])
+def test_sheets_never_slide_sideways(page, signed_in, base, tech, gen, open_js):
+    """A sheet wider than the phone pans left and right under the thumb (seen on an iPhone: date inputs
+    were wider than their column). Nothing may stick out, and the sheet can't scroll sideways anyway."""
+    status, g = tech.json('POST', f"/api/generators/{gen['id']}/service-records",
+                          {'serviceDate': '2026-06-01', 'nextServiceDate': '2027-06-01', 'notes': 'x'})
+    rec = g['history'][-1]['id']
+    open_app(page, base)
+    page.evaluate(open_js.replace('GEN', str(gen['id'])).replace('CUST', str(gen['customerId'])).replace('REC', str(rec)))
+    settle(page)
+    r = page.evaluate(MODAL_WIDTH_JS)
+    assert r['scroll'] <= r['client'] and r['bad'] == [], r
+    assert r['overflowX'] in ('hidden', 'clip'), r

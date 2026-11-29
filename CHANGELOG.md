@@ -2,6 +2,13 @@
 
 Newest first. Versioning rules are in `README.md` (Versioning).
 
+## 0.11.1 — 2026-11-29
+
+- **Fix: forms slid left and right on iPhone.** Scrolling the service form (and any other form or
+  window on a phone) could drag the whole sheet sideways, cutting off the buttons on one side. iOS lets
+  a scrolling area bounce sideways unless it's told not to; every sheet now scrolls up and down only.
+  Date fields and the checklist's buttons also can't grow wider than their column any more.
+
 ## 0.11.0 — 2026-11-29
 
 Photos of problems, taken at the visit and sent even when there's no signal.

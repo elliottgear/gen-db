@@ -222,9 +222,12 @@ def generator_map(conn):
     """Where each generator goes on the map, or why it can't go there. No names or contact details."""
     cache = {r['address_key']: r for r in conn.execute('SELECT * FROM geocodes')}
     points, unplaced = [], []
-    rows = conn.execute('SELECT g.id, g.physical_address AS site, c.physical_address AS home FROM generators g '
-                        'LEFT JOIN customers c ON c.id = g.customer_id ORDER BY g.id')
+    rows = conn.execute('SELECT g.id, g.physical_address AS site, c.physical_address AS home, g.pin_lat, g.pin_lng '
+                        'FROM generators g LEFT JOIN customers c ON c.id = g.customer_id ORDER BY g.id')
     for r in rows:
+        if r['pin_lat'] is not None:  # pinned at the unit itself: better than any address
+            points.append({'generatorId': r['id'], 'lat': r['pin_lat'], 'lng': r['pin_lng'], 'from': 'pin'})
+            continue
         text, source = location_address(r['site'], r['home'])
         hit = cache.get(address_key(text)) if text else None
         if not text:

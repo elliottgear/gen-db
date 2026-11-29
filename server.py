@@ -34,9 +34,10 @@ import geocoding
 import notifications
 import photos
 import turnstile
+import unit_info
 from core import (EMAIL_RE, LOCAL_TZ, LONG_TEXT, MAX_ID, SHORT_TEXT, ApiError,  # noqa: F401 (re-exported)
                   _local_now, _timestamp, _today, audit, bool_field, check_not_stale, date_field, id_field, mask_email,
-                  require, text_field, uuid_field, write_lock)
+                  require, text_field, unit_label, uuid_field, write_lock)
 from ratelimit import SlidingWindow, client_ip, rate_limit_key
 
 # Semantic version shown in the page footer; bump it per CLAUDE.md and add a CHANGELOG.md entry.
@@ -424,8 +425,116 @@ def _migration_13(conn):
     ''')
 
 
+GENERATORS_V14 = '''
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    customer_id INTEGER NOT NULL REFERENCES customers(id),
+    make TEXT NOT NULL,
+    model TEXT,
+    serial TEXT,
+    physical_address TEXT,
+    install_date TEXT,
+    last_service_date TEXT,
+    next_service_date TEXT,
+    installer_name TEXT,
+    notes TEXT,
+    created_by TEXT,
+    updated_by TEXT,
+    updated_at TEXT,
+    kw REAL CHECK (kw IS NULL OR (kw >= 1 AND kw <= 2000)),
+    fuel_type TEXT CHECK (fuel_type IS NULL OR fuel_type IN ('natural_gas', 'lp')),
+    ats_make TEXT,
+    ats_model TEXT,
+    ats_amps INTEGER CHECK (ats_amps IS NULL OR (ats_amps >= 30 AND ats_amps <= 4000)),
+    no_transfer_switch INTEGER NOT NULL DEFAULT 0 CHECK (no_transfer_switch IN (0, 1)),
+    no_transfer_switch_reason TEXT,
+    pin_lat REAL CHECK (pin_lat IS NULL OR (pin_lat >= -90 AND pin_lat <= 90)),
+    pin_lng REAL CHECK (pin_lng IS NULL OR (pin_lng >= -180 AND pin_lng <= 180)),
+    pin_accuracy_m REAL,
+    pin_method TEXT CHECK (pin_method IS NULL OR pin_method IN ('gps', 'manual')),
+    pin_set_by TEXT,
+    pin_set_at TEXT,
+    CHECK (no_transfer_switch = 0 OR no_transfer_switch_reason IS NOT NULL)
+'''
+
+
+def _migration_14(conn):
+    # v0.12.0: units may be on file with gaps (imported from QuickBooks / warranty registrations / paper).
+    # - generators is rebuilt: model and serial may be NULL (unknown), plus kW, fuel, transfer switch
+    #   make/model/amps, "no transfer switch" + reason, and a location pin. Every existing value is copied
+    #   as it is. (Only a blank model/serial, which the app never allowed, becomes NULL.)
+    # - Make + serial uniqueness moves into the database: a partial unique index, case-insensitive,
+    #   ignoring units with no serial.
+    # - generator_slot_excuses: required photos that couldn't be taken at a visit, and why.
+    # - generator_field_status: fields that are on a nameplate photo (need typing), excused, or disputed.
+    # history and attachments reference generators with ON DELETE CASCADE, so foreign keys are switched
+    # off for the rebuild (DROP TABLE would otherwise delete every service record and file row) and
+    # checked before committing. The AUTOINCREMENT counter is kept, so a deleted unit's id is never reused.
+    cols = [r['name'] for r in conn.execute('PRAGMA table_info(generators)').fetchall()]
+    full = 'make' in cols  # (minimal databases in tests have a stub generators table)
+    if full and 'kw' not in cols:
+        dups = conn.execute(
+            "SELECT lower(trim(make)) AS mk, lower(trim(serial)) AS sn, group_concat(id) AS ids FROM generators "
+            "WHERE serial IS NOT NULL AND trim(serial) != '' GROUP BY mk, sn HAVING COUNT(*) > 1").fetchall()
+        if dups:
+            raise RuntimeError('Migration 14 stopped: these generators share a make and serial; fix them first: '
+                               + '; '.join(f"{d['mk']} {d['sn']} (ids {d['ids']})" for d in dups))
+        conn.commit()
+        conn.execute('PRAGMA foreign_keys = OFF')
+        try:
+            conn.execute('BEGIN')
+            seq = conn.execute("SELECT seq FROM sqlite_sequence WHERE name='generators'").fetchone()
+            conn.execute(f'CREATE TABLE generators_v14 ({GENERATORS_V14})')
+            new_cols = [r['name'] for r in conn.execute('PRAGMA table_info(generators_v14)').fetchall()]
+            copy = [c for c in cols if c in new_cols]
+            select = ', '.join(f"NULLIF(trim({c}), '')" if c in ('model', 'serial') else c for c in copy)
+            conn.execute(f"INSERT INTO generators_v14 ({', '.join(copy)}) SELECT {select} FROM generators")
+            conn.execute('DROP TABLE generators')
+            conn.execute('ALTER TABLE generators_v14 RENAME TO generators')
+            if seq:
+                conn.execute("UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name='generators'", (seq[0],))
+            bad = conn.execute('PRAGMA foreign_key_check').fetchall()
+            if bad:
+                raise RuntimeError(f'Migration 14 stopped: foreign key check failed: {[tuple(b) for b in bad][:5]}')
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.execute('PRAGMA foreign_keys = ON')
+    if full:
+        conn.execute('CREATE UNIQUE INDEX IF NOT EXISTS generators_make_serial ON generators '
+                     '(make COLLATE NOCASE, serial COLLATE NOCASE) WHERE serial IS NOT NULL')
+    conn.executescript('''
+        CREATE TABLE IF NOT EXISTS generator_slot_excuses (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            generator_id INTEGER NOT NULL REFERENCES generators(id) ON DELETE CASCADE,
+            slot TEXT NOT NULL,
+            reason TEXT NOT NULL CHECK (reason IN ('no_access', 'locked', 'unreadable', 'other')),
+            note TEXT,
+            service_record_id INTEGER REFERENCES generator_history(id) ON DELETE SET NULL,
+            created_by TEXT,
+            created_at TEXT NOT NULL,
+            resolved_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS slot_excuses_generator ON generator_slot_excuses (generator_id, resolved_at);
+        CREATE TABLE IF NOT EXISTS generator_field_status (
+            generator_id INTEGER NOT NULL REFERENCES generators(id) ON DELETE CASCADE,
+            field TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('on_photo', 'excused', 'disputed')),
+            reason TEXT,
+            note TEXT,
+            proposed_value TEXT,
+            attachment_id INTEGER,
+            service_record_id INTEGER REFERENCES generator_history(id) ON DELETE SET NULL,
+            created_by TEXT,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (generator_id, field)
+        );
+    ''')
+
+
 MIGRATIONS = [_migration_1, _migration_2, _migration_3, _migration_4, _migration_5, _migration_6, _migration_7,
-              _migration_8, _migration_9, _migration_10, _migration_11, _migration_12, _migration_13]
+              _migration_8, _migration_9, _migration_10, _migration_11, _migration_12, _migration_13, _migration_14]
 
 
 def _migrate(conn):
@@ -518,6 +627,7 @@ PERMISSIONS = {
     'generators.edit': 'add or edit generators',
     'generators.delete': 'remove generators',
     'generators.transfer': 'transfer generators',
+    'generators.manage_info': 'mark "no transfer switch" or set unit photos outside a visit',
     'service.log': 'log service records',
     'service.invoice': 'mark service records as invoiced',
     'service.edit_any': "edit other people's service records",
@@ -531,7 +641,7 @@ PERMISSIONS = {
 ROLES = {
     'admin': set(PERMISSIONS),
     'technician': set(PERMISSIONS) - {'service.invoice', 'service.edit_any', 'notifications.receive', 'requests.manage',
-                                      'customers.view_email', 'service.follow_up'},
+                                      'customers.view_email', 'service.follow_up', 'generators.manage_info'},
 }
 ROLE_LABELS = {'admin': 'Admin', 'technician': 'Technician'}
 
@@ -817,6 +927,14 @@ def _remove_files(stored_filenames):
             pass
 
 
+def uploads_size():
+    total = 0
+    for entry in os.scandir(UPLOADS_DIR):
+        if entry.is_file() and not entry.name.startswith('.'):
+            total += entry.stat().st_size
+    return total
+
+
 def _remove_incomplete_uploads():
     _remove_files(n for n in os.listdir(UPLOADS_DIR) if n.startswith('.incoming-'))
 
@@ -882,14 +1000,41 @@ def attachment_json(a):
             'width': a['width'], 'height': a['height'], 'sha256': a['sha256'] or '', 'replacedAt': a['replaced_at'] or ''}
 
 
-def generator_row_to_json(row, history_rows, attachment_rows=()):
+def _pin_json(row):
+    if row['pin_lat'] is None:
+        return None
+    return {'lat': row['pin_lat'], 'lng': row['pin_lng'], 'accuracyM': row['pin_accuracy_m'], 'method': row['pin_method'],
+            'by': row['pin_set_by'] or '', 'at': row['pin_set_at'] or ''}
+
+
+def _unit_info_json(row, attachment_rows, excuses, statuses):
+    """The v0.12.0 unit fields, its photo slots and what's still missing (unit_info.gaps)."""
+    current = unit_info.current_slots(attachment_rows)
+    missing = unit_info.gaps(row, attachment_rows, excuses, statuses)
+    return {
+        'kw': row['kw'], 'fuelType': row['fuel_type'] or '', 'atsMake': row['ats_make'] or '',
+        'atsModel': row['ats_model'] or '', 'atsAmps': row['ats_amps'],
+        'noTransferSwitch': bool(row['no_transfer_switch']), 'noTransferSwitchReason': row['no_transfer_switch_reason'] or '',
+        'pin': _pin_json(row),
+        'slots': {slot: {'attachmentId': a['id'], 'date': a['uploaded_at'],
+                         'earlier': sum(1 for x in attachment_rows if x['slot'] == slot and x['id'] != a['id'])}
+                  for slot, a in current.items()},
+        'fieldStatus': {unit_info.FIELD_JSON[st['field']]: {
+            'status': st['status'], 'proposed': st['proposed_value'] or '', 'reason': st['reason'] or '',
+            'note': st['note'] or '', 'by': st['created_by'] or '', 'at': st['created_at']} for st in statuses},
+        'missing': missing,
+        'complete': not missing,
+    }
+
+
+def generator_row_to_json(row, history_rows, attachment_rows=(), excuses=(), statuses=()):
     arrived = {a['client_id'] for a in attachment_rows if a['client_id']}
     return {
         'id': row['id'],
         'customerId': row['customer_id'],
         'make': row['make'],
-        'model': row['model'],
-        'serial': row['serial'],
+        'model': row['model'] or '',  # NULL (unknown) reads as '' here; `missing` says what's unknown
+        'serial': row['serial'] or '',
         'physicalAddress': row['physical_address'] or '',
         'installDate': row['install_date'] or '',
         'lastServiceDate': row['last_service_date'] or '',
@@ -908,6 +1053,7 @@ def generator_row_to_json(row, history_rows, attachment_rows=()):
             for h in history_rows
         ],
         'attachments': [attachment_json(a) for a in attachment_rows],
+        **_unit_info_json(row, attachment_rows, excuses, statuses),
     }
 
 
@@ -921,7 +1067,8 @@ def fetch_generator(conn, gen_id):
     attachments = conn.execute(
         'SELECT * FROM generator_attachments WHERE generator_id=? ORDER BY id ASC', (gen_id,)
     ).fetchall()
-    return generator_row_to_json(row, hist, attachments)
+    excuses, statuses = unit_info.load(conn, gen_id)
+    return generator_row_to_json(row, hist, attachments, excuses.get(gen_id, []), statuses.get(gen_id, []))
 
 
 # --------------------------------------------------------- input validation --
@@ -1054,7 +1201,9 @@ def list_generators(conn):
     rows = conn.execute('SELECT * FROM generators ORDER BY id ASC').fetchall()
     history = _group_by_generator(conn.execute('SELECT * FROM generator_history ORDER BY id ASC'))
     attachments = _group_by_generator(conn.execute('SELECT * FROM generator_attachments ORDER BY id ASC'))
-    return [generator_row_to_json(r, history.get(r['id'], []), attachments.get(r['id'], [])) for r in rows]
+    excuses, statuses = unit_info.load(conn)
+    return [generator_row_to_json(r, history.get(r['id'], []), attachments.get(r['id'], []),
+                                  excuses.get(r['id'], []), statuses.get(r['id'], [])) for r in rows]
 
 
 def get_generator(conn, gen_id):
@@ -1063,15 +1212,25 @@ def get_generator(conn, gen_id):
     return g
 
 
+GENERATOR_FIELDS = ('make', 'model', 'serial', 'physical_address', 'install_date', 'last_service_date', 'next_service_date',
+                    'installer_name', 'notes', 'kw', 'fuel_type', 'ats_make', 'ats_model', 'ats_amps')
+
+
 def _generator_values(body):
+    """Make is required; everything else may be unknown (blank, stored as NULL), e.g. an imported unit."""
     make = text_field(body, 'make', 'Make')
-    model = text_field(body, 'model', 'Model')
-    serial = text_field(body, 'serial', 'Serial')
-    require(make and model and serial, 400, 'Make, model, and serial are required.')
+    require(make, 400, 'Make is required.')
     return dict(
-        make=make, model=model, serial=serial,
+        make=make,
+        model=unit_info.field_value('model', body.get('model')),
+        serial=unit_info.field_value('serial', body.get('serial')),
+        kw=unit_info.field_value('kw', body.get('kw')),
+        fuel_type=unit_info.field_value('fuel_type', body.get('fuelType')),
+        ats_make=unit_info.field_value('ats_make', body.get('atsMake')),
+        ats_model=unit_info.field_value('ats_model', body.get('atsModel')),
+        ats_amps=unit_info.field_value('ats_amps', body.get('atsAmps')),
         physical_address=text_field(body, 'physicalAddress', 'Site address', LONG_TEXT),
-        install_date=date_field(body, 'installDate', 'Install date'),
+        install_date=date_field(body, 'installDate', 'Install date') or None,
         last_service_date=date_field(body, 'lastServiceDate', 'Last service date'),
         next_service_date=date_field(body, 'nextServiceDate', 'Next service date'),
         installer_name=text_field(body, 'installerName', 'Installer name'),
@@ -1087,7 +1246,22 @@ def add_history(conn, gen_id, date, event, detail, user, notes=None, next_servic
     ).lastrowid
 
 
+def serial_taken(conn, make, serial, exclude_id=None):
+    return bool(serial) and conn.execute(
+        'SELECT 1 FROM generators WHERE make=? COLLATE NOCASE AND serial=? COLLATE NOCASE AND id IS NOT ?',
+        (make, serial, exclude_id)).fetchone() is not None
+
+
+def _generator_integrity_error(e, v):
+    """The database's own make+serial check caught a duplicate the app check missed (two saves at once)."""
+    if 'generators_make_serial' in str(e) or 'UNIQUE' in str(e):
+        return ApiError(409, f"A {v['make']} generator with serial {v['serial']} is already on file.")
+    return ApiError(400, 'That value isn’t allowed for this generator.')
+
+
 def check_serial_unique(conn, make, serial, exclude_id=None):
+    if not serial:
+        return  # unknown serials never clash
     dup = conn.execute(
         'SELECT id FROM generators WHERE make=? COLLATE NOCASE AND serial=? COLLATE NOCASE AND id IS NOT ?',
         (make, serial, exclude_id)
@@ -1097,21 +1271,18 @@ def check_serial_unique(conn, make, serial, exclude_id=None):
 
 def create_generator(conn, body, user):
     v = _generator_values(body)
-    customer_id = id_field(body, 'customerId', 'Make, model, serial, and customer are required.')
+    customer_id = id_field(body, 'customerId', 'Make and customer are required.')
     cust = conn.execute('SELECT * FROM customers WHERE id=?', (customer_id,)).fetchone()
     require(cust, 400, 'Linked customer does not exist.')
     check_serial_unique(conn, v['make'], v['serial'])
     check_service_dates(v['last_service_date'], v['next_service_date'], 'last service date')
-    cur = conn.execute(
-        '''INSERT INTO generators
-           (customer_id,make,model,serial,physical_address,install_date,last_service_date,next_service_date,
-            installer_name,notes,created_by,updated_by,updated_at)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)''',
-        (customer_id, v['make'], v['model'], v['serial'], v['physical_address'], v['install_date'],
-         v['last_service_date'], v['next_service_date'], v['installer_name'], v['notes'],
-         user['username'], user['username'], _timestamp())
-    )
-    gen_id = cur.lastrowid
+    cols = ('customer_id', *GENERATOR_FIELDS, 'created_by', 'updated_by', 'updated_at')
+    values = (customer_id, *(v[c] for c in GENERATOR_FIELDS), user['username'], user['username'], _timestamp())
+    try:
+        gen_id = conn.execute(f"INSERT INTO generators ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
+                              values).lastrowid
+    except sqlite3.IntegrityError as e:
+        raise _generator_integrity_error(e, v)
     add_history(conn, gen_id, v['install_date'] or _today(), 'Added to registry', f"Linked to {cust['name']}.", user)
     conn.commit()
     return get_generator(conn, gen_id)
@@ -1123,17 +1294,24 @@ def update_generator(conn, gen_id, body, user):
     require(row, 404, 'Generator not found.')
     check_not_stale(row, body, 'generator')
     v = _generator_values(body)
-    if (v['make'].lower(), v['serial'].lower()) != (row['make'].lower(), row['serial'].lower()):
+    if (v['make'].lower(), (v['serial'] or '').lower()) != (row['make'].lower(), (row['serial'] or '').lower()):
         check_serial_unique(conn, v['make'], v['serial'], exclude_id=gen_id)
+    resolve = body.get('resolveDisputes') or []
+    require(isinstance(resolve, list) and all(k in unit_info.FIELD_KEYS for k in resolve), 400,
+            'resolveDisputes must list unit fields.')
     # Only when the dates change, so older records with bad dates can still have other fields edited.
     if (v['last_service_date'], v['next_service_date']) != (row['last_service_date'] or '', row['next_service_date'] or ''):
         check_service_dates(v['last_service_date'], v['next_service_date'], 'last service date')
-    conn.execute(
-        '''UPDATE generators SET make=?, model=?, serial=?, physical_address=?, install_date=?, last_service_date=?,
-           next_service_date=?, installer_name=?, notes=?, updated_by=?, updated_at=? WHERE id=?''',
-        (v['make'], v['model'], v['serial'], v['physical_address'], v['install_date'], v['last_service_date'],
-         v['next_service_date'], v['installer_name'], v['notes'], user['username'], _timestamp(), gen_id)
-    )
+    try:
+        conn.execute(f"UPDATE generators SET {', '.join(f'{c}=?' for c in GENERATOR_FIELDS)}, updated_by=?, updated_at=? "
+                     f"WHERE id=?", (*(v[c] for c in GENERATOR_FIELDS), user['username'], _timestamp(), gen_id))
+    except sqlite3.IntegrityError as e:
+        raise _generator_integrity_error(e, v)
+    unit_info.clear_filled_statuses(conn, gen_id)
+    if resolve:  # the office decided a value a tech typed at a visit (kept theirs, or took the tech's)
+        cols = [unit_info.FIELD_KEYS[k] for k in resolve]
+        conn.execute(f"DELETE FROM generator_field_status WHERE generator_id=? AND status='disputed' "
+                     f"AND field IN ({','.join('?' * len(cols))})", (gen_id, *cols))
     changes = []
     for col, label in (('last_service_date', 'Last service'), ('next_service_date', 'Next service')):
         old = row[col] or ''
@@ -1226,8 +1404,8 @@ MAX_RECORD_PHOTOS = 40
 
 
 def _expected_photos(body, version_id, conn):
-    """The `photos` a new record says will follow it: [{clientId, checklistItem}] (JSON text, or None).
-    Each problem photo must belong to an item of the record's checklist."""
+    """The `photos` a new record says will follow it (JSON text, or None): [{clientId, checklistItem}] for a
+    problem photo (an item of the record's checklist) or [{clientId, slot}] for a unit photo slot."""
     raw = body.get('photos')
     if raw is None:
         return None
@@ -1241,6 +1419,11 @@ def _expected_photos(body, version_id, conn):
         client_id = uuid_field(p, 'clientId', 'Photo id')
         require(client_id and client_id not in seen, 400, 'Each photo needs its own id.')
         seen.add(client_id)
+        slot = text_field(p, 'slot', 'Photo slot')
+        if slot:
+            require(slot in unit_info.SLOT_LABELS, 400, 'Unknown photo slot.')
+            out.append({'clientId': client_id, 'slot': slot})
+            continue
         item = text_field(p, 'checklistItem', 'Checklist item')
         require(item in keys, 400, 'A photo belongs to an item of this visit’s checklist.')
         out.append({'clientId': client_id, 'checklistItem': item})
@@ -1286,6 +1469,7 @@ def add_service_record(conn, gen_id, body, user):
         if body.get('answers') is not None else None
     version_id, answers, flagged, reasons = _checklist_values(conn, body, version_id, service_date)
     expected_photos = _expected_photos(body, version_id, conn)
+    unit = unit_info.validate_visit(body.get('unit'), {p['slot'] for p in json.loads(expected_photos or '[]') if p.get('slot')})
     detail = _service_detail(notes, next_service_date)
     # A backdated visit (catch-up data entry) is recorded in history but mustn't roll the schedule backwards.
     if not row['last_service_date'] or service_date >= row['last_service_date']:
@@ -1297,6 +1481,12 @@ def add_service_record(conn, gen_id, body, user):
     conn.execute('UPDATE generator_history SET checklist_version_id=?, checklist_answers=?, needs_follow_up=?, '
                  'follow_up_reasons=?, expected_photos=? WHERE id=?',
                  (version_id, answers, flagged, reasons, expected_photos, hist_id))
+    # What the tech filled in about the unit itself (fields, excuses, no transfer switch, pin). Never refuses
+    # the visit: a value that clashes with the office's is kept aside for the office (unit_info.apply_visit).
+    lines = unit_info.apply_visit(conn, gen_id, unit, hist_id, user,
+                                  lambda serial: serial_taken(conn, row['make'], serial, exclude_id=gen_id))
+    if lines:
+        add_history(conn, gen_id, service_date, 'Details filled in', ' '.join(lines), user)
     _remember_save(conn, key, user, 'service_record.create', hist_id)
     conn.commit()
     cust = conn.execute('SELECT * FROM customers WHERE id=?', (row['customer_id'],)).fetchone()
@@ -1304,7 +1494,7 @@ def add_service_record(conn, gen_id, body, user):
     enqueue_email_job(notify_service_record, {
         'customer': cust['name'] if cust else 'Unknown customer', 'phone': cust['phone'] if cust else '',
         'site': (row['physical_address'] or '').replace('\n', ', '),
-        'unit': f"{row['make']} {row['model']} (S/N {row['serial']})",
+        'unit': unit_label(row['make'], row['model'], row['serial']),
         'service_date': service_date, 'next_service_date': next_service_date, 'detail': detail,
         'logged_by': user['username'],
         'follow_up': json.loads(reasons) if flagged else [],
@@ -1459,11 +1649,60 @@ def delete_attachment(conn, att_id, user):
     row = conn.execute('SELECT * FROM generator_attachments WHERE id=?', (att_id,)).fetchone()
     require(row, 404, 'Attachment not found.')
     gen_id = row['generator_id']
+    if row['slot'] and not row['replaced_at']:
+        # The slot's current photo goes: the one it replaced (if any) becomes current again.
+        conn.execute('UPDATE generator_attachments SET replaced_at=NULL, replaced_by=NULL WHERE replaced_by=?', (att_id,))
     conn.execute('DELETE FROM generator_attachments WHERE id=?', (att_id,))
     audit(conn, user, 'delete', 'attachment', att_id, json.dumps(
         {'generatorId': gen_id, 'filename': row['original_filename'], 'uploadedBy': row['uploaded_by']}))
     conn.commit()
     _remove_files([row['stored_filename']])
+    return get_generator(conn, gen_id)
+
+
+def set_transfer_switch(conn, gen_id, body, user):
+    """Office: mark a unit as having no transfer switch (with why), or undo it. At a visit, the tech does
+    this through the service record instead."""
+    write_lock(conn)
+    require(conn.execute('SELECT 1 FROM generators WHERE id=?', (gen_id,)).fetchone(), 404, 'Generator not found.')
+    none = bool_field(body, 'none', 'none')
+    reason = text_field(body, 'reason', 'Reason', unit_info.NOTE_MAX)
+    unit_info.set_no_transfer_switch(conn, gen_id, none, reason, user)
+    add_history(conn, gen_id, _today(), 'Details filled in',
+                f'No transfer switch: {reason}' if none else 'Has a transfer switch after all.', user)
+    conn.commit()
+    return get_generator(conn, gen_id)
+
+
+def assign_slot(conn, att_id, body, user):
+    """Office: use a photo already on file as a slot's photo (e.g. one that came with the import)."""
+    write_lock(conn)
+    row = conn.execute('SELECT * FROM generator_attachments WHERE id=?', (att_id,)).fetchone()
+    require(row, 404, 'Attachment not found.')
+    require(row['kind'] == 'image', 400, 'Only a photo can fill a photo slot.')
+    slot = unit_info.require_known_slot(text_field(body, 'slot', 'Slot'))
+    require(not row['slot'] or row['slot'] == slot, 400, 'This photo already fills another slot.')
+    conn.execute('UPDATE generator_attachments SET slot=? WHERE id=?', (slot, att_id))
+    unit_info.photo_arrived(conn, row['generator_id'], slot, att_id, user)
+    audit(conn, user, 'assign_slot', 'attachment', att_id, slot)
+    conn.commit()
+    return get_generator(conn, row['generator_id'])
+
+
+def set_generator_pin(conn, gen_id, body, user):
+    write_lock(conn)
+    require(conn.execute('SELECT 1 FROM generators WHERE id=?', (gen_id,)).fetchone(), 404, 'Generator not found.')
+    unit_info.set_pin(conn, gen_id, unit_info.pin_value(body), user)
+    conn.commit()
+    return get_generator(conn, gen_id)
+
+
+def clear_generator_pin(conn, gen_id, user):
+    write_lock(conn)
+    require(conn.execute('SELECT 1 FROM generators WHERE id=?', (gen_id,)).fetchone(), 404, 'Generator not found.')
+    conn.execute('UPDATE generators SET pin_lat=NULL, pin_lng=NULL, pin_accuracy_m=NULL, pin_method=NULL, '
+                 'pin_set_by=NULL, pin_set_at=NULL WHERE id=?', (gen_id,))
+    conn.commit()
     return get_generator(conn, gen_id)
 
 
@@ -1678,6 +1917,7 @@ def build_scheduled_email(conn, kind, at):
         start = at - datetime.timedelta(days=7)
         activity = notifications.weekly_activity(conn, start.isoformat(timespec='microseconds'),
                                                  at.isoformat(timespec='microseconds'))
+        activity['photo_storage_bytes'] = uploads_size()
         return notifications.weekly_digest_email(activity, start.date(), at.date(), app_url)
     if kind == 'hit_list':
         overdue, due_soon = notifications.hit_list(conn, at.date())
@@ -1770,6 +2010,10 @@ ROUTES = [
     ('GET', re.compile(r'^/api/generators/(\d+)$'), lambda conn, m, body, user: get_generator(conn, int(m.group(1))), None),
     ('PUT', re.compile(r'^/api/generators/(\d+)$'), lambda conn, m, body, user: update_generator(conn, int(m.group(1)), body, user), 'generators.edit'),
     ('DELETE', re.compile(r'^/api/generators/(\d+)$'), lambda conn, m, body, user: delete_generator(conn, int(m.group(1)), user), 'generators.delete'),
+    ('PUT', re.compile(r'^/api/generators/(\d+)/transfer-switch$'), lambda conn, m, body, user: set_transfer_switch(conn, int(m.group(1)), body, user), 'generators.manage_info'),
+    ('PUT', re.compile(r'^/api/generators/(\d+)/pin$'), lambda conn, m, body, user: set_generator_pin(conn, int(m.group(1)), body, user), 'generators.edit'),
+    ('DELETE', re.compile(r'^/api/generators/(\d+)/pin$'), lambda conn, m, body, user: clear_generator_pin(conn, int(m.group(1)), user), 'generators.edit'),
+    ('POST', re.compile(r'^/api/attachments/(\d+)/slot$'), lambda conn, m, body, user: assign_slot(conn, int(m.group(1)), body, user), 'generators.manage_info'),
     ('POST', re.compile(r'^/api/generators/(\d+)/transfer$'), lambda conn, m, body, user: transfer_generator(conn, int(m.group(1)), body, user), 'generators.transfer'),
     ('POST', re.compile(r'^/api/generators/(\d+)/service-records$'), lambda conn, m, body, user: add_service_record(conn, int(m.group(1)), body, user), 'service.log'),
     ('PUT', re.compile(r'^/api/service-records/(\d+)$'), lambda conn, m, body, user: update_service_record(conn, int(m.group(1)), body, user), 'service.log'),
@@ -1794,6 +2038,7 @@ ROUTES = [
 # Routes that stream request/response bodies themselves instead of returning JSON-able results.
 UPLOAD_ROUTE = re.compile(r'^/api/generators/(\d+)/attachments$')
 RECORD_PHOTO_ROUTE = re.compile(r'^/api/service-records/(\d+)/photos$')
+SLOT_PHOTO_ROUTE = re.compile(r'^/api/generators/(\d+)/slot-photos$')
 FILE_ROUTE = re.compile(r'^/api/attachments/(\d+)/file$')
 
 SECURITY_HEADERS = [
@@ -1805,7 +2050,7 @@ SECURITY_HEADERS = [
 # where an injected script could load from or send data to.
 HTML_CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline'; "
             "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; "
-            "img-src 'self' data: blob: https://tile.openstreetmap.org; media-src 'self'; connect-src 'self'; worker-src 'self'; "
+            "img-src 'self' data: blob: https://tile.openstreetmap.org https://basemap.nationalmap.gov; media-src 'self'; connect-src 'self'; worker-src 'self'; "
             "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 # The public request page: no inline scripts at all (customer-request.js does everything), and
 # Cloudflare only where Turnstile needs it (its script and its iframe).
@@ -1959,15 +2204,16 @@ class Handler(BaseHTTPRequestHandler):
 
             upload_match = UPLOAD_ROUTE.match(path) if method == 'POST' else None
             photo_match = RECORD_PHOTO_ROUTE.match(path) if method == 'POST' else None
+            slot_match = SLOT_PHOTO_ROUTE.match(path) if method == 'POST' else None
             file_match = FILE_ROUTE.match(path) if method == 'GET' else None
             route = None
-            if not (upload_match or photo_match or file_match):
+            if not (upload_match or photo_match or slot_match or file_match):
                 route = next(((pattern.match(path), fn, permission) for m, pattern, fn, permission in ROUTES
                               if m == method and pattern.match(path)), None)
                 require(route, 404, 'Not found.')
 
             # A number too big to be a row id (30 digits) is simply not found; SQLite would overflow on it.
-            matched = upload_match or photo_match or file_match or route[0]
+            matched = upload_match or photo_match or slot_match or file_match or route[0]
             require(all(int(g) <= MAX_ID for g in matched.groups() if g and g.isdigit()), 404, 'Not found.')
             user = get_session_user(conn, self.headers)
             require(user, 401, 'Not authenticated.')
@@ -1977,6 +2223,9 @@ class Handler(BaseHTTPRequestHandler):
             elif photo_match:
                 require_permission(user, 'attachments.upload')
                 self._handle_record_photo(conn, int(photo_match.group(1)), user)
+            elif slot_match:
+                require_permission(user, 'generators.manage_info')
+                self._handle_slot_photo(conn, int(slot_match.group(1)), user)
             elif file_match:
                 self._handle_file(conn, int(file_match.group(1)))
             else:
@@ -2051,6 +2300,22 @@ class Handler(BaseHTTPRequestHandler):
                 if os.path.exists(path):
                     os.remove(path)
 
+    def _handle_slot_photo(self, conn, gen_id, user):
+        """Office (online): a new photo for one of the unit's slots. The previous one stays in history."""
+        length = self._content_length()
+        require(0 < length <= MAX_PHOTO_BYTES, 413, 'This photo is over the 20MB limit.')
+        try:
+            slot = unit_info.require_known_slot((parse_qs(urlsplit(self.path).query).get('slot') or [''])[0])
+            require(conn.execute('SELECT 1 FROM generators WHERE id=?', (gen_id,)).fetchone(), 404, 'Generator not found.')
+        except ApiError:
+            _BodyReader(self.rfile, length).drain()
+            raise
+        att_id = self._store_upload(conn, length, user, {'generator_id': gen_id, 'slot': slot}, images_only=True,
+                                    name=f'{slot}.jpg')
+        unit_info.photo_arrived(conn, gen_id, slot, att_id, user)
+        conn.commit()
+        self._send_json(200, get_generator(conn, gen_id))
+
     def _handle_record_photo(self, conn, hist_id, user):
         """A photo a service record said was coming (its `photos` list), sent from the phone's outbox after
         the record. `clientId` (query string) is the phone's id for the photo: a retry of one already
@@ -2085,10 +2350,13 @@ class Handler(BaseHTTPRequestHandler):
             item = p.get('checklistItem')
             self._body_read = True  # _store_upload reads it all, whatever happens
             try:
-                self._store_upload(conn, length, user, {
+                att_id = self._store_upload(conn, length, user, {
                     'generator_id': rec['generator_id'], 'service_record_id': hist_id, 'client_id': client_id,
                     'checklist_item': item, 'slot': p.get('slot')}, images_only=True,
                     name=f"{item or p.get('slot') or 'photo'}.jpg", expect_sha256=expect_sha or None)
+                if p.get('slot'):  # it's now the slot's photo; the one before it stays in history
+                    unit_info.photo_arrived(conn, rec['generator_id'], p['slot'], att_id, user)
+                    conn.commit()
                 replayed = False
             except sqlite3.IntegrityError:  # the same photo, sent twice at once: the other copy won
                 existing = conn.execute('SELECT * FROM generator_attachments WHERE client_id=?', (client_id,)).fetchone()
@@ -2129,7 +2397,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header('Content-Range', f'bytes {start}-{end}/{size}')
             # Attachment ids are never reused and files never change, so browsers can keep them.
             self.send_header('Cache-Control', 'private, max-age=31536000, immutable')
-            self.send_header('Content-Disposition', content_disposition(row['original_filename']))
+            download = parse_qs(urlsplit(self.path).query).get('download') == ['1']
+            name = row['original_filename']
+            if row['slot']:
+                gen = conn.execute('SELECT make, model, serial FROM generators WHERE id=?', (row['generator_id'],)).fetchone()
+                name = photos.download_name(gen, row['slot'], row['uploaded_at'], os.path.splitext(row['stored_filename'])[1])
+            disposition = content_disposition(name)
+            self.send_header('Content-Disposition', ('attachment' + disposition[len('inline'):]) if download else disposition)
             self.end_headers()
             f.seek(start)
             remaining = end - start + 1

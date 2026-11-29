@@ -254,3 +254,70 @@ def test_migration_12_adds_the_checklist_and_leaves_old_records_without_one(tmp_
     with pytest.raises(sqlite3.DatabaseError, match='immutable'):
         conn.execute("UPDATE checklist_versions SET note='changed'")
     conn.close()
+
+
+# --------------------------------------------------- migration 14 (v0.12.0) --
+
+def _at_version_13():
+    """A database built by the code as it was before migration 14, holding real-looking data."""
+    every = server.MIGRATIONS
+    server.MIGRATIONS = every[:13]
+    try:
+        server.init_db()
+    finally:
+        server.MIGRATIONS = every
+    conn = server.get_conn()
+    assert conn.execute('PRAGMA user_version').fetchone()[0] == 13
+    cust = conn.execute("INSERT INTO customers (name) VALUES ('Kept Customer')").lastrowid
+    gens = [conn.execute('INSERT INTO generators (customer_id, make, model, serial, install_date, notes, updated_at) '
+                         'VALUES (?,?,?,?,?,?,?)', (cust, 'Kohler', f'20RESC-{i}', f'K-{i}', '', 'n', 'ts')).lastrowid
+            for i in range(3)]
+    gone = conn.execute("INSERT INTO generators (customer_id, make, model, serial) VALUES (?, 'X', 'Y', 'Z')", (cust,)).lastrowid
+    conn.execute('DELETE FROM generators WHERE id=?', (gone,))  # its id must never be handed out again
+    for g in gens:
+        h = conn.execute("INSERT INTO generator_history (generator_id, date, event, detail) VALUES (?, '2026-01-01', 'Serviced', 'x')", (g,)).lastrowid
+        conn.execute("INSERT INTO generator_attachments (generator_id, original_filename, stored_filename, content_type, kind, "
+                     "size_bytes, uploaded_at, service_record_id) VALUES (?, 'a.jpg', ?, 'image/jpeg', 'image', 1, '2026-01-01', ?)",
+                     (g, f'{g}.jpg', h))
+    conn.execute("INSERT INTO appointment_requests (created_at, name, phone, phone_digits, email, service_street, brand, need, "
+                 "customer_id, generator_id) VALUES ('t', 'P', 'p', '1', 'e', 's', 'Kohler', 'repair', ?, ?)", (cust, gens[0]))
+    conn.commit()
+    return conn, gens, gone
+
+
+def _snapshot(conn):
+    tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+    out = {}
+    for t in tables:
+        rows = [dict(r) for r in conn.execute(f'SELECT * FROM {t} ORDER BY rowid')]
+        out[t] = rows
+    return out
+
+
+def test_migration_14_keeps_every_generator_and_attachment():
+    """A5: same counts and values in every table; history, attachments and requests still point at their units."""
+    conn, gens, gone = _at_version_13()
+    before = _snapshot(conn)
+    server._migrate(conn)
+    after = _snapshot(conn)
+    assert conn.execute('PRAGMA user_version').fetchone()[0] == len(server.MIGRATIONS)
+    for table, rows in before.items():
+        assert len(after[table]) == len(rows), table
+        for old, new in zip(rows, after[table]):
+            assert {k: new[k] for k in old} == old, table  # every old column, same value (new columns are extra)
+    assert conn.execute('PRAGMA foreign_key_check').fetchall() == []
+    assert conn.execute('PRAGMA foreign_keys').fetchone()[0] == 1
+    new_id = conn.execute("INSERT INTO generators (customer_id, make) VALUES (?, 'Generac')", (before['customers'][-1]['id'],)).lastrowid
+    assert new_id > gone  # the AUTOINCREMENT counter survived the rebuild
+    server._migration_14(conn)  # safe to run again
+    assert len(_snapshot(conn)['generators']) == len(after['generators']) + 1
+
+
+def test_migration_14_stops_on_duplicate_serials_and_changes_nothing():
+    conn, gens, _ = _at_version_13()
+    conn.execute("UPDATE generators SET make='kohler', serial='k-0' WHERE id=?", (gens[1],))  # clashes with K-0
+    conn.commit()
+    before = _snapshot(conn)
+    with pytest.raises(RuntimeError, match='share a make and serial'):
+        server._migrate(conn)
+    assert _snapshot(conn) == before and conn.execute('PRAGMA user_version').fetchone()[0] == 13

@@ -28,10 +28,8 @@ def test_history_date_defaults_to_today_in_maine(tech, make_customer, frozen_clo
     assert gen['history'][0]['date'] == FROZEN_MAINE_DATE
 
 
-@pytest.mark.parametrize('missing', ['make', 'model', 'serial'])
-def test_make_model_serial_are_required(tech, make_customer, missing):
-    body = {'customerId': make_customer()['id'], 'make': 'M', 'model': 'X', 'serial': 'S'}
-    body[missing] = '  '
+def test_make_is_required(tech, make_customer):
+    body = {'customerId': make_customer()['id'], 'make': '  ', 'model': 'X', 'serial': 'S'}
     assert tech.json('POST', '/api/generators', body)[0] == 400
 
 

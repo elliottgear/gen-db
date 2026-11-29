@@ -13,6 +13,7 @@ PNG stays PNG and GIF stays GIF (a GIF may be animated), both with their metadat
 Imports core only (never server).
 """
 import hashlib
+import re
 import os
 import warnings
 
@@ -102,3 +103,12 @@ def process_image(src_path, ext, dest_path):
         raise ApiError(400, "This photo couldn't be read. It may be damaged; take it again.")
     return {'ext': out_ext, 'content_type': content_type, 'width': width, 'height': height,
             'sha256': sha256_file(dest_path), 'size': os.path.getsize(dest_path)}
+
+
+def download_name(gen, slot, date, ext):
+    """A readable name for a slot photo, given only when it's downloaded (files on disk keep their random
+    names): 'Generac-Guardian22kW-SN3012345678-gen_nameplate-2026-11-29.jpg'. Unknown parts read 'unknown'."""
+    def part(value):
+        cleaned = re.sub(r'[^A-Za-z0-9._-]+', '', (value or '').replace(' ', ''))
+        return cleaned[:40] or 'unknown'
+    return f"{part(gen['make'])}-{part(gen['model'])}-SN{part(gen['serial'])}-{slot}-{part(date)}{ext or '.jpg'}"

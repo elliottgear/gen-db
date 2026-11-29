@@ -128,6 +128,11 @@ def number_field(body, key, label, lo, hi, decimals=2):
     return round(float(value), decimals)
 
 
+def unit_label(make, model, serial):
+    """'Generac Guardian 22kW (S/N 3012345678)'; blanks (imported units with gaps) read as unknown."""
+    return f"{make or 'Unknown make'} {model or '(model unknown)'} ({f'S/N {serial}' if serial else 'no serial on file'})"
+
+
 def mask_email(value):
     """'jane.doe@gmail.com' -> 'j•••@gmail.com': enough to tell customers apart and see that an
     address is on file, without giving it away. Something without an '@' becomes '•••'."""

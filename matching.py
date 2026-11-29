@@ -18,6 +18,8 @@ Signals:
 import difflib
 import re
 
+from core import unit_label
+
 STRONG = 'strong'
 LIKELY = 'likely'
 
@@ -182,7 +184,7 @@ def _first_line(value):
 
 
 def generator_label(g):
-    return f"{g['make']} {g['model']} (S/N {g['serial']})"
+    return unit_label(g['make'], g['model'], g['serial'])
 
 
 # ------------------------------------------------------------------ public --

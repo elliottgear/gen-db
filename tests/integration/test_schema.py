@@ -83,7 +83,6 @@ class TestConstraints:
     @pytest.mark.parametrize('sql', [
         'INSERT INTO customers (name) VALUES (NULL)',
         "INSERT INTO generators (customer_id, make, model, serial) VALUES (1, NULL, 'X', 'S')",
-        "INSERT INTO generators (customer_id, make, model, serial) VALUES (1, 'M', 'X', NULL)",
         "INSERT INTO users (username, password_hash, password_salt, created_at) VALUES ('u', NULL, 's', 'x')",
         "INSERT INTO users (username, password_hash, password_salt, created_at, role) VALUES ('u', 'h', 's', 'x', NULL)",
         "INSERT INTO audit_log (at, action, entity) VALUES ('x', NULL, 'e')",

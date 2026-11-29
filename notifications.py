@@ -20,7 +20,9 @@ import urllib.error
 import urllib.request
 
 import matching
+import unit_info
 from appointment_requests import town_line
+from core import unit_label
 
 SMTP2GO_DEFAULT_URL = 'https://api.smtp2go.com/v3/email/send'
 SEND_TIMEOUT_SECONDS = 15
@@ -139,7 +141,7 @@ def service_due_date(last_service, next_service):
 # ---------------------------------------------------------------- queries --
 
 def _unit(row):
-    return f"{row['make']} {row['model']} (S/N {row['serial']})"
+    return unit_label(row['make'], row['model'], row['serial'])
 
 
 def weekly_activity(conn, start, end):
@@ -166,13 +168,14 @@ def weekly_activity(conn, start, end):
             except ValueError:
                 snapshot = {}
             label = snapshot.get('name') or snapshot.get('filename') or (
-                f"{snapshot.get('make', '')} {snapshot.get('model', '')} (S/N {snapshot.get('serial', '')})"
-                if snapshot.get('serial') else f"#{a['entity_id']}")
+                unit_label(snapshot.get('make'), snapshot.get('model'), snapshot.get('serial'))
+                if snapshot.get('make') else f"#{a['entity_id']}")
             activity['deleted'].append({'entity': a['entity'], 'label': label, 'by': a['username'] or 'unknown'})
         elif a['action'] == 'invoice':
             activity['invoiced_count'] += 1
     activity['not_invoiced_total'] = conn.execute(
         "SELECT COUNT(*) FROM generator_history WHERE event='Serviced' AND invoiced=0").fetchone()[0]
+    activity['missing_info'] = unit_info.summary(conn)
     return activity
 
 
@@ -385,6 +388,20 @@ def service_record_email(rec, app_url=''):
     return subject, text + _text_footer(app_url), _layout(title, body, app_url)
 
 
+def missing_info_line(info, storage_bytes=None):
+    """'Units missing info: 312 of 480 (41 need typing, 3 disputed, 18 with something excused). Photo storage: 2.1 GB.'"""
+    parts = []
+    if info:
+        extra = [f"{info['needs_typing']} need typing" if info['needs_typing'] else '',
+                 f"{info['disputed']} disputed" if info['disputed'] else '',
+                 f"{info['excused']} with something excused" if info['excused'] else '']
+        extra = ', '.join(x for x in extra if x)
+        parts.append(f"Units missing info: {info['incomplete']} of {info['units']}" + (f' ({extra})' if extra else '') + '.')
+    if storage_bytes is not None:
+        parts.append(f'Photo storage: {storage_bytes / 1024 ** 3:.1f} GB.')
+    return ' '.join(parts)
+
+
 def weekly_digest_email(activity, start, end, app_url=''):
     """start/end: dates bounding the week (end inclusive, for display)."""
     span = f'{short_date(start)} – {short_date(end)}'
@@ -409,6 +426,10 @@ def weekly_digest_email(activity, start, end, app_url=''):
     ]
     html_parts = [f'<p style="font-size:13px;margin:0 0 8px;">{html.escape(summary)}</p>']
     text_parts = [f'Watt Watch weekly digest, {span}', '', summary]
+    info = missing_info_line(activity.get('missing_info'), activity.get('photo_storage_bytes'))
+    if info:
+        html_parts.append(f'<p style="font-size:13px;margin:0 0 8px;">{html.escape(info)}</p>')
+        text_parts.append(info)
     for title, headers, rows, empty in sections:
         if not rows and empty is None:
             continue

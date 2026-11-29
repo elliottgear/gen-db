@@ -75,8 +75,8 @@ Severity: **P0** fix now · **P1** fix before relying on the feature · **P2** s
   startup while it's on).
 
 ### Service records offline (v0.10.0 follow-ups)
-- [ ] **Out of scope for v0.10.0:** server-side drafts that sync across devices; offline photo
-  uploads (attachments still need signal).
+- [ ] **Out of scope for v0.10.0:** server-side drafts that sync across devices. (Offline photo
+  uploads shipped in v0.11.0, for problem photos on new records.)
 - [ ] Admin editor for the checklist (UI over "insert a new `checklist_versions` row"). Until then a
   change is a migration.
 - [ ] Signing out with no signal only signs out on the phone: the server session stays valid until it
@@ -84,11 +84,24 @@ Severity: **P0** fix now · **P1** fix before relying on the feature · **P2** s
 - [ ] Flag engine run hours lower than the previous visit's reading (likely a typo or a meter swap).
 - [ ] `idempotency_keys` grows by one row per save; prune rows older than a year if it ever matters.
 
+### Fill the gaps at the visit (v0.11.0 → v0.12.0)
+- [ ] **v0.12.0 (next):** incomplete generators (model/serial/kW/fuel/transfer switch blank = NULL),
+  migration 14 rebuilds `generators` (foreign keys OFF: history and attachments cascade), photo slots,
+  "Missing info" at the visit, office lists, digest line, location pin. Plan:
+  `~/.claude/plans/1-yes-we-can-wild-hoare-of-28b812be-88db-4c09-bf05-eacd6b6b6b53.md`. Before deploying
+  it: run `backup.py` on prod and take a Railway volume snapshot.
+- [ ] **Out of scope (later releases):** the import itself (QuickBooks, Kohler warranty registrations,
+  paper); AI reading of nameplates; the customer report card (it will use the problem photos); owner-
+  of-record lookups; limiting what technicians see.
+- [ ] Photos can't be added when **editing** a record (new records only), and a photo whose upload was
+  refused can't be retaken into the same record from the phone (Try again or Discard only).
+- [ ] `backups/files/` is never pruned, so a deleted attachment's file stays in the backup copy.
+
 ### Deferred on purpose
 - [x] Frontend JS has browser tests for the service form since v0.10.0 (`tests/e2e`, Playwright). The
   rest of the page still has none.
-- [ ] HEIC files show a file link instead of a thumbnail (only Safari can render HEIC). Fix: convert
-  to JPEG on upload with Pillow + pillow-heif (add both to `requirements.txt` and the README table).
+- [x] HEIC uploads are converted to JPEG since v0.11.0 (Pillow + pillow-heif). HEIC files uploaded
+  before that still show a file link (fewer than 10, demo data; left as they are on purpose).
 - [ ] Replace the hand-written multipart parser with `python-multipart` (fewer parsing edge cases
   to own). Keep the streaming-to-disk, size cap and magic-byte checks.
 - [ ] Prune old dismissed appointment requests (they hold the public's contact details), e.g.

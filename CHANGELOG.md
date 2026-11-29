@@ -2,6 +2,37 @@
 
 Newest first. Versioning rules are in `README.md` (Versioning).
 
+## 0.11.0 — 2026-11-29
+
+Photos of problems, taken at the visit and sent even when there's no signal.
+
+- **A camera button on every flagged checklist item** (a Fail, a leak, a reading out of range): take
+  one or more photos of the problem, or choose one from the phone. They go with the service record
+  and show on it for the office.
+- **Photos are kept on the phone until the server has them.** Each photo is made smaller on the phone
+  (longest side 2048px, JPEG) and kept in the phone's storage before it counts as taken. It survives a
+  reload, a closed tab and a dead battery, and is part of the draft and of "Not sent yet".
+- **The record goes first, then its photos, one by one.** A record shows as sent only when the record
+  and every photo are confirmed. Until then the bar says "Photos for 1 record not sent yet", and the
+  office sees "Photos arriving (2 of 4)" on the record. Retries never store a photo twice (each photo
+  has its own id), and a photo damaged on the way is refused and sent again.
+- **Nothing is lost without a word.** A photo the phone can't keep (storage full) shows on its tile and
+  blocks Save until it's kept or removed. A photo the server refuses, or one the phone cleared before
+  it was sent, is listed under **On this phone** with Try again / Discard photo. **On this phone** also
+  shows how much the kept photos take and how much space is left, and photos no record names any more.
+  Signing out never deletes them, and the sign-out warning counts them.
+- **Photos that never arrive:** after 3 days the record shows "Photos missing" (with a filter on Service
+  records). Admins can mark them lost (audited); the record then stops waiting for them. Photos still
+  arrive after a record is invoiced, and pending photos never block invoicing.
+- **Every stored photo is cleaned on the server:** GPS, camera and time (EXIF/XMP) are removed, the
+  photo is turned the right way up, and iPhone HEIC photos become JPEG, so every browser can show them.
+  This applies to all photo uploads from now on (existing files are left as they are).
+- **Backups keep one copy of the files.** Each backup archive now holds the database and a list of its
+  files; the files are copied once into `backups/files/` instead of into every archive.
+- New runtime dependencies: Pillow and pillow-heif.
+- Migration 13: photo columns on `generator_attachments` (slot, service record, checklist item, client
+  id, sha256, size, replaced), `generator_history.expected_photos`.
+
 ## 0.10.0 — 2026-11-27
 
 Service records you can't lose in the field, and a structured checklist.

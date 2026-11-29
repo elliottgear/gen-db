@@ -15,7 +15,8 @@ accounts; there is no public signup.
 - **Database:** SQLite file (`gen_db.sqlite3` by default). Schema is created
   and migrated automatically at startup (`init_db` / `_migrate`).
 - **File storage:** uploaded attachments are written to `uploads/` with random
-  UUID filenames; metadata lives in the `generator_attachments` table.
+  UUID filenames; metadata lives in the `generator_attachments` table. Photos are cleaned first
+  (`photos.py`: no metadata, upright, HEIC → JPEG).
 - **Hosting:** Railway (`Procfile`: `web: python3 server.py`).
 
 ## Repository layout
@@ -31,13 +32,14 @@ accounts; there is no public signup.
 | `customer-thanks.html` | Confirmation page after a request (`/customer/thanks`), no scripts |
 | `portal.css` | Styles shared by the two public pages |
 | `checklist.py` | Service checklist: version 1 definition, answer validation, "Needs follow-up" flags |
+| `photos.py` | Cleans every stored photo: strips EXIF/GPS/XMP, applies the orientation, HEIC → JPEG, caps the size |
 | `sw.js` | Service worker: the offline shell (page + last-loaded data), see Working offline |
 | `matching.py` | Fuzzy matcher: appointment requests → existing customers/generators |
 | `turnstile.py` | Cloudflare Turnstile token check for the request page |
 | `geocoding.py` | Generator map: addresses → coordinates via the US Census batch geocoder, cached in `geocodes` |
 | `create_user.py` | CLI for logins: create, reset password, change role |
 | `seed_batch.py` | Inserts 50 fake customers (1–5 generators each) for testing |
-| `backup.py` | Snapshots the DB + uploads into a `.tar.gz`, keeps the newest 14 |
+| `backup.py` | Snapshots the DB (+ a manifest of its files) into a `.tar.gz`, keeps the newest 14; copies upload files once into `backups/files/` |
 | `notifications.py` | Email: SMTP2GO client, message builders, digest/hit-list queries |
 | `send_notifications.py` | Preview or hand-send the weekly digest / hit list / request summary |
 | `tests/` | pytest suite (unit, integration, API, CLI); see Running tests |
@@ -138,6 +140,8 @@ wheels on Linux/Python 3.12, and be pinned exactly in `requirements.txt`. Add it
 | Package | Why |
 | --- | --- |
 | `tzdata` | IANA time zone data for `zoneinfo`, so "today in Maine" works on hosts with no OS tz database; replaces a hand-written DST fallback |
+| `Pillow` | Decodes uploaded photos and saves them again without metadata (GPS, camera, time), upright and size-capped; replaces hand-written image-format code |
+| `pillow-heif` | HEIC/HEIF decoding for Pillow, so iPhone photos are stored as JPEG every browser can show; bundles libheif |
 | Leaflet 1.9.4 (frontend, vendored in `vendor/leaflet/`, BSD-2) | Map rendering for the generator map; replaces hand-written tile and marker code. Served from the app, so no outside scripts. Copied from the npm tarball with its integrity hash checked |
 
 ## Data model
@@ -149,7 +153,10 @@ wheels on Linux/Python 3.12, and be pinned exactly in `requirements.txt`. Add it
 - **generator_history** — event log per generator (`Added to registry`,
   `Installed`, `Serviced`, `Transferred`). `Serviced` rows carry the invoicing
   fields `invoiced`, `invoiced_by`, `invoiced_at`.
-- **generator_attachments** — photos, videos and PDFs attached to a generator.
+- **generator_attachments** — photos, videos and PDFs attached to a generator. Since v0.11.0 also:
+  `service_record_id` + `checklist_item` (a problem photo taken at a visit), `client_id` (the phone's
+  id for the photo, unique, so a retried upload is never stored twice), `sha256`, `width`/`height`,
+  and `slot` / `replaced_at` / `replaced_by` (photo slots, from v0.12.0).
 - **users** / **sessions** — role (`admin` / `technician`), PBKDF2-SHA256 password hashes; opaque session
   tokens stored server-side and sent as an `HttpOnly` cookie (`Secure` behind
   HTTPS). Sessions expire after 30 days.
@@ -162,6 +169,9 @@ wheels on Linux/Python 3.12, and be pinned exactly in `requirements.txt`. Add it
   v0.10.0, or entered from paper).
 - **idempotency_keys** — the client-generated id of every service record save, so retries never
   save twice.
+- **expected_photos** (on service records) — the photos a record said would follow it
+  (`[{clientId, checklistItem}]`). A record lists `photos: {expected, arrived, missing, overdue}`;
+  overdue = some still missing 3 days after it was logged.
 - **audit_log** — who deleted customers/generators/attachments (with a JSON
   snapshot of what was deleted) and who invoiced / un-invoiced service records.
   No UI yet; query it with `sqlite3`.
@@ -322,13 +332,15 @@ Every endpoint except login/logout/me and the public request submission requires
 | GET/PUT/DELETE | `/api/generators/:id` | Read / update / delete |
 | GET | `/api/generator-map` | `{points: [{generatorId, lat, lng, from: site\|customer}], unplaced: [{generatorId, reason: no_address\|incomplete\|not_found\|pending}]}`; no names or contact details |
 | POST | `/api/generators/:id/transfer` | `{newCustomerId, note}` |
-| POST | `/api/generators/:id/service-records` | `{serviceDate, nextServiceDate, notes, clientId?, checklistVersion, answers}` → generator + `serviceRecordId`. `answers` may be left out only for a visit before today (paper entry). A repeated `clientId` returns the saved record (`replayed: true`) |
+| POST | `/api/generators/:id/service-records` | `{serviceDate, nextServiceDate, notes, clientId?, checklistVersion, answers, photos?}` → generator + `serviceRecordId`. `photos`: `[{clientId, checklistItem}]`, the photos that will follow (max 40). `answers` may be left out only for a visit before today (paper entry). A repeated `clientId` returns the saved record (`replayed: true`) |
 | PUT | `/api/service-records/:id` | `{serviceDate, nextServiceDate, notes, answers?, clientId?, expectedUpdatedAt?}`: edit a visit until it's invoiced (409 after); the logger or `service.edit_any`. Answers are judged by the record's own checklist version; leaving them out keeps them. If it's the unit's latest visit, the generator's last/next dates follow |
 | POST | `/api/service-records/:id/follow-up` | `{handled: bool, note?}`: admins (`service.follow_up`); works after invoicing |
 | GET | `/api/checklist-versions` | Every checklist version `{id, items, createdAt, createdBy, note}` |
 | DELETE | `/api/service-records/:id` | Delete a visit until it's invoiced (same rules as editing); audited with a snapshot. If it was the latest visit, the generator falls back to the previous one (or no dates) |
 | POST | `/api/service-records/:id/invoice` | `{invoiced: bool}` — admins only |
 | POST | `/api/generators/:id/attachments` | multipart upload, field `file`, max 100 MB |
+| POST | `/api/service-records/:id/photos?clientId=<uuid>` | One photo a record listed in `photos` (multipart, max 20 MB, photos only). Optional `X-Content-SHA256` of the upload (a mismatch → 400 `damaged`). A repeated `clientId` returns the stored one (`replayed: true`). Needs `attachments.upload` and being the record's logger (or `service.edit_any`). Accepted after invoicing. Answers the generator + `attachment`, `receivedSha256` |
+| POST | `/api/service-records/:id/photos/lost` | `{clientIds}`: stop waiting for photos that never arrived — admins (`service.follow_up`), audited |
 | GET | `/api/attachments/:id/file` | Download / inline view |
 | DELETE | `/api/attachments/:id` | Delete attachment and its file |
 | POST | `/api/public/appointment-requests` | **No sign-in.** Public form + `turnstileToken` → always `{ok: true}` |
@@ -340,6 +352,10 @@ Every endpoint except login/logout/me and the public request submission requires
 
 Allowed uploads: JPG, PNG, GIF, WEBP, HEIC, PDF, MP4, MOV, WEBM. The extension
 and the file's magic bytes must agree (the browser's declared type is ignored).
+Photos are then decoded and saved again (`photos.process_image`): EXIF/XMP/comments dropped (GPS,
+camera, time), orientation applied to the pixels, longest side at most 2048px, JPEG/HEIC/WEBP stored
+as JPEG (quality 88), PNG as PNG, GIF as GIF; only the ICC colour profile is kept. A file that only
+looks like a photo is refused. Other files are stored byte for byte.
 Uploads are streamed to disk, not held in memory. Downloads support HTTP Range
 requests (needed for video on iOS Safari) and are cached by the browser.
 
@@ -359,7 +375,8 @@ requests (needed for video on iOS Safari) and are cached by the browser.
     state and ZIP are sent. An address needs a street and a town or ZIP; the state defaults to ME.
   - Tiles are OpenStreetMap's (attribution shown, as their tile policy requires).
 - **Service records** — `Serviced` entries split into "Needs review" (not yet
-  invoiced) and "Invoiced", with a "Needs follow-up" badge and filter. **On this phone** lists drafts
+  invoiced) and "Invoiced", with a "Needs follow-up" badge and filter, and "Photos arriving / Photos
+  missing" badges with a "Photos missing" filter (admins can mark missing photos lost on the record). **On this phone** lists drafts
   and records not sent yet.
 - **Service form** — log or edit a visit with the checklist. On phones it's a full-height sheet with
   big Yes/No/Pass/Fail/N/A buttons and a number keypad for readings.
@@ -381,9 +398,19 @@ requests (needed for video on iOS Safari) and are cached by the browser.
 - **Privacy:** while signed in, the phone holds a copy of customer names, phones and addresses (the
   offline cache), and drafts hold what was typed. Drafts and unsent records stay on the phone after
   sign-out (by design, so nothing is lost) and are only sent by the same user.
+- **Problem photos** (camera button on a flagged checklist item, new records only) are made smaller on
+  the phone (2048px, JPEG 0.85, again at 0.7 if over 1.5 MB; drawing onto a canvas also drops all
+  metadata) and kept in IndexedDB (`ww-photos`) before they count as taken. The draft names them.
+  Save sends the record, then each photo (oldest first) with its `clientId` and SHA-256; a photo is
+  deleted from the phone only when the server's answer has the same SHA-256. The entry then moves to
+  `…:photos:<recordId>` (so it can't be opened as a form again) and leaves the outbox when every photo
+  is confirmed. A photo the server refuses, or that the phone no longer has, is listed under **On this
+  phone** (Try again / Discard photo). Signing out never deletes photos. Photos the browser can't
+  decode (HEIC on desktop Chrome) are kept as they are and converted by the server.
 - **Can still be lost:** the last fraction of a second of typing before a phone dies; anything on a
-  phone that's lost, wiped or has its site data cleared (or private browsing); a phone that never
-  loaded the app while online can't open it offline. Photos aren't queued.
+  phone that's lost, wiped or has its site data cleared (or private browsing; Safari may also clear a
+  site's storage when the phone is low on space unless the app is on the Home Screen); a phone that
+  never loaded the app while online can't open it offline.
 - **Appointment requests** (admins only) — requests from `/customer` by status, each new one with
   its suggested match; open one to confirm, match elsewhere, create a customer, or dismiss.
 
@@ -402,7 +429,13 @@ requests (needed for video on iOS Safari) and are cached by the browser.
 - Email: set `SMTP2GO_API_KEY`, `EMAIL_FROM` (verified in SMTP2GO) and `APP_URL`, then each
   admin uses **Send test email** in Account settings.
 - Backups: `railway run python3 backup.py`, or schedule it as a Railway cron
-  service. The archives land on the same volume, so copy them off-site too.
+  service. The archives land on the same volume, so copy them off-site too (the archives **and**
+  `backups/files/`). Each archive holds `gen_db.sqlite3` and `manifest.json` (every attachment row in
+  that snapshot, with its file name and sha256); the files themselves are copied once into
+  `backups/files/` (uploads never change, so nothing is copied twice). A row whose file is missing is
+  reported and the run exits 1. `files/` is never pruned. **Restore:** stop the app, extract
+  `gen_db.sqlite3` from the archive to `DB_PATH`, and copy every file its `manifest.json` lists from
+  `backups/files/` into the uploads folder.
 - Request portal: in Cloudflare, add a Turnstile widget (Managed) for `gen.bridgeselec.com`, then
   set `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` and `OFFICE_PHONE` on Railway **before** deploying.
   The token hostname is checked against `APP_URL`'s host. Locally, use Cloudflare's test keys

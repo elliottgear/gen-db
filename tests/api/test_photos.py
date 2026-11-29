@@ -315,3 +315,24 @@ def test_decompression_bombs_are_refused(tmp_path, monkeypatch):
     with pytest.raises(server.ApiError, match='too large'):
         photos.process_image(str(src), '.png', str(out))
     assert not out.exists()
+
+
+def test_a_refused_big_photo_gets_an_answer_not_a_dropped_connection(tech, gen):
+    """The phone must see the 400/404 (and stop), not a reset connection it would retry forever."""
+    import time
+    big = helpers.image_bytes('JPEG', size=(2000, 1500)) + os.urandom(900_000)
+    _, rec_id = log_visit(tech, gen['id'], [str(uuid.uuid4())])
+    start = time.monotonic()
+    status, body = send_photo(tech, rec_id, str(uuid.uuid4()), data=big, sha=False)
+    assert status == 400 and 'waiting for' in body['error'] and time.monotonic() - start < 5
+    tech.json('DELETE', f'/api/service-records/{rec_id}')
+    assert send_photo(tech, rec_id, str(uuid.uuid4()), data=big, sha=False)[0] == 404
+
+
+def test_a_repeated_damaged_check_after_reading_does_not_hang(tech, gen):
+    import time
+    pid = str(uuid.uuid4())
+    _, rec_id = log_visit(tech, gen['id'], [pid])
+    start = time.monotonic()
+    assert send_photo(tech, rec_id, pid, data=helpers.JPEG + os.urandom(500_000), sha='1' * 64)[0] == 400
+    assert time.monotonic() - start < 5

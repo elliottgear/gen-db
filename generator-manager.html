@@ -236,6 +236,25 @@
   .ck-num .seg{flex:1 1 0;}
   .ck-note-btn{display:inline-block;margin-top:8px;font-size:13px;padding:4px 0;}
   .ck-note{margin-top:8px;}
+  .ph-row{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;align-items:flex-start;}
+  .ph-tile{position:relative;width:84px;border:1px solid var(--line);border-radius:4px;background:#fff;font-size:11.5px;overflow:hidden;}
+  .ph-tile img,.ph-tile .ph-gone,.ph-tile .ph-wait{display:flex;align-items:center;justify-content:center;width:84px;height:84px;object-fit:cover;background:#EDEDEA;color:var(--ink-soft);text-align:center;padding:0;}
+  .ph-tile .ph-gone{padding:6px;}
+  .ph-tile.bad{border-color:var(--danger);}
+  .ph-tile .ph-msg{padding:4px 5px;color:var(--danger);font-weight:600;line-height:1.25;}
+  .ph-tile .ph-acts{display:flex;border-top:1px solid var(--line);}
+  .ph-tile .ph-acts button{flex:1;min-height:36px;border:none;background:#fff;font:inherit;font-size:12px;font-weight:600;cursor:pointer;color:var(--ink);}
+  .ph-tile .ph-acts button + button{border-left:1px solid var(--line);}
+  .ph-add{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:44px;padding:0 14px;border:1px dashed var(--ink-soft);border-radius:4px;font-size:14px;font-weight:600;cursor:pointer;background:#fff;color:var(--ink);margin:0;}
+  .ph-add input{position:absolute;opacity:0;width:1px;height:1px;}
+  .ph-add:focus-within{outline:2px solid var(--ink);outline-offset:2px;}
+  .ph-lib{font-size:12.5px;align-self:center;}
+  .ph-lib input{position:absolute;opacity:0;width:1px;height:1px;}
+  .ph-note{font-size:12px;color:var(--ink-soft);margin-top:4px;}
+  .ph-detail{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0 2px;}
+  .ph-detail a img{width:96px;height:96px;object-fit:cover;border:1px solid var(--line);border-radius:4px;display:block;}
+  .photos-box{border-left:4px solid var(--gold);background:var(--warn-bg);padding:10px 12px;margin:14px 0 6px;font-size:13px;}
+  .photos-box.overdue{border-left-color:var(--danger);background:var(--danger-bg);}
   .ck-detail h3{font-family:var(--font-body);font-size:12.5px;text-transform:uppercase;letter-spacing:.5px;color:var(--ink-soft);margin:16px 0 4px;}
   .ck-detail-row{display:flex;gap:10px;padding:6px 0;border-bottom:1px solid #EDEDEA;font-size:13.5px;}
   .ck-detail-row.flagged{color:var(--danger);font-weight:600;}
@@ -536,10 +555,14 @@ function clearOfflineCache(){
   try { if(window.caches) caches.delete('ww-data'); } catch(e){}
   try { if(navigator.serviceWorker && navigator.serviceWorker.controller) navigator.serviceWorker.controller.postMessage('clear-data'); } catch(e){}
 }
-function logout(){
+// Signing out never deletes what's kept on this phone (records, drafts, photos): it stays for the same user.
+async function logout(){
   const c = state.currentUser ? outboxCounts() : {all: 0};
-  if(c.all){
-    return askDialog({title: 'Sign out?', message: `${c.all} service record${c.all===1?' is':'s are'} kept on this phone and not sent yet (drafts included). They stay on this phone and are sent when you sign in again as ${state.currentUser.username}.`,
+  const photos = state.currentUser ? (await photoStore.mine()).length : 0;
+  if(c.all || photos){
+    const what = [c.all ? `${c.all} service record${c.all===1?'':'s'}` : '', photos ? `${photos} photo${photos===1?'':'s'}` : ''].filter(Boolean).join(' and ');
+    const verb = c.all + photos === 1 ? 'is' : 'are';
+    return askDialog({title: 'Sign out?', message: `${what} ${verb} kept on this phone and not sent yet (drafts included). They stay on this phone and are sent when you sign in again as ${state.currentUser.username}.`,
       buttons: [{label: 'Stay signed in', cls: 'btn-secondary'}, {label: 'Sign out', cls: 'btn-danger', run: doLogout}]});
   }
   return doLogout();
@@ -836,7 +859,126 @@ const store = {
     return out;
   },
 };
-try { if(navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch(e){}
+let storagePersisted = null;  // false: the browser may clear what's kept here when the phone is low on space
+try {
+  if(navigator.storage && navigator.storage.persist){
+    navigator.storage.persist().then(ok => { storagePersisted = ok; }, () => { storagePersisted = false; });
+  }
+} catch(e){}
+
+/* ---- photos kept on this phone (IndexedDB) until the server has them ---- */
+// A photo is taken, made smaller (preparePhoto), and kept here before the form counts it as taken, so a
+// dead phone a second later still has it. Rows: {clientId, username, checklistItem, data (ArrayBuffer),
+// type, name, width, height, bytes, takenAt}. A photo is only deleted here when the server has confirmed
+// it (same SHA-256), or when the user discards it. Nothing is deleted on sign-out.
+const photoStore = {
+  db: null,
+  open(){
+    if(this.db) return Promise.resolve(this.db);
+    return new Promise((resolve, reject)=>{
+      let req;
+      try { req = indexedDB.open('ww-photos', 1); } catch(e){ reject(e); return; }
+      req.onupgradeneeded = ()=>{ if(!req.result.objectStoreNames.contains('photos')) req.result.createObjectStore('photos', {keyPath: 'clientId'}); };
+      req.onsuccess = ()=>{ this.db = req.result; this.db.onclose = ()=>{ this.db = null; }; resolve(this.db); };
+      req.onerror = ()=> reject(req.error || new Error('IndexedDB unavailable'));
+      req.onblocked = ()=> reject(new Error('IndexedDB blocked'));
+    });
+  },
+  async tx(mode, fn){
+    const db = await this.open();
+    return new Promise((resolve, reject)=>{
+      let t;
+      try { t = db.transaction('photos', mode); } catch(e){ reject(e); return; }
+      let out;
+      const r = fn(t.objectStore('photos'));
+      if(r) r.onsuccess = ()=>{ out = r.result; };
+      t.oncomplete = ()=> resolve(out);  // only now is it on disk
+      t.onerror = ()=> reject(t.error || new Error('IndexedDB error'));
+      t.onabort = ()=> reject(t.error || new Error('IndexedDB write aborted'));
+    });
+  },
+  put(rec){ return this.tx('readwrite', s=>s.put(rec)); },
+  get(id){ return this.tx('readonly', s=>s.get(id)); },
+  remove(id){ return this.tx('readwrite', s=>s.delete(id)); },
+  async mine(){
+    if(!state.currentUser) return [];
+    try { return ((await this.tx('readonly', s=>s.getAll())) || []).filter(p=>p.username === state.currentUser.username); }
+    catch(e){ return []; }
+  },
+};
+const photoUrls = {};   // clientId -> object URL of the photo kept here (thumbnails), never persisted
+const photoFiles = {};  // clientId -> the camera's File, until it's kept here (for "Try again")
+function photoStoreError(e){
+  const name = e && e.name;
+  if(name === 'QuotaExceededError') return 'This phone is out of storage space for photos. Free some space, then tap Try again.';
+  return 'This phone couldn’t keep the photo. Tap Try again, or remove it.';
+}
+// Longest side and JPEG quality: text has to stay readable on plates, labels and close-ups of problems
+// (2048px keeps 2mm characters ~13px tall on a plate that fills half the frame); views don't need that much.
+const PHOTO_SIZES = {detail: [2048, 0.85], overview: [1600, 0.80]};
+const PHOTO_MAX_BYTES = 1.5 * 1024 * 1024;
+async function decodePhoto(file){
+  try { return await createImageBitmap(file, {imageOrientation: 'from-image'}); } catch(e){}
+  // Older Safari: an <img> applies the EXIF orientation too.
+  return await new Promise((resolve, reject)=>{
+    const url = URL.createObjectURL(file), img = new Image();
+    img.onload = ()=>{ URL.revokeObjectURL(url); resolve(img); };
+    img.onerror = ()=>{ URL.revokeObjectURL(url); reject(new Error('undecodable')); };
+    img.src = url;
+  });
+}
+function canvasBlob(canvas, quality){ return new Promise(resolve=> canvas.toBlob(resolve, 'image/jpeg', quality)); }
+// Smaller, upright and without metadata: drawing onto a canvas and saving a JPEG keeps only the pixels
+// (no GPS, camera or time). A photo this browser can't read (HEIC on a desktop) is kept as it is and
+// the server converts it.
+async function preparePhoto(file, sizeKind){
+  const [maxSide, quality] = PHOTO_SIZES[sizeKind] || PHOTO_SIZES.detail;
+  let src = null;
+  try { src = await decodePhoto(file); } catch(e){}
+  const w0 = src ? (src.naturalWidth || src.width) : 0, h0 = src ? (src.naturalHeight || src.height) : 0;
+  if(!src || !w0 || !h0){
+    const ext = ((file.name || '').match(/\.[A-Za-z0-9]{2,5}$/) || [''])[0].toLowerCase()
+      || ({'image/heic':'.heic','image/heif':'.heic','image/png':'.png','image/webp':'.webp'}[file.type] || '.jpg');
+    return {data: await file.arrayBuffer(), type: file.type || 'application/octet-stream', name: 'photo' + ext,
+            width: null, height: null, bytes: file.size};
+  }
+  const scale = Math.min(1, maxSide / Math.max(w0, h0));
+  const w = Math.round(w0 * scale), h = Math.round(h0 * scale);
+  const canvas = document.createElement('canvas');
+  canvas.width = w; canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(src, 0, 0, w, h);
+  if(src.close) src.close();
+  let blob = await canvasBlob(canvas, quality);
+  if(blob && blob.size > PHOTO_MAX_BYTES) blob = await canvasBlob(canvas, 0.7);
+  if(!blob) throw new Error('This phone couldn’t process the photo. Try taking it again.');
+  canvas.width = canvas.height = 0;  // iOS keeps canvas memory until it's shrunk
+  return {data: await blob.arrayBuffer(), type: 'image/jpeg', name: 'photo.jpg', width: w, height: h, bytes: blob.size};
+}
+async function sha256Hex(buf){
+  try {
+    if(!(window.crypto && crypto.subtle)) return '';
+    return [...new Uint8Array(await crypto.subtle.digest('SHA-256', buf))].map(b=>b.toString(16).padStart(2, '0')).join('');
+  } catch(e){ return ''; }
+}
+function fmtBytes(n){ return n >= 1024*1024 ? (n/1024/1024).toFixed(1) + ' MB' : Math.max(1, Math.round(n/1024)) + ' KB'; }
+async function photoThumbUrl(clientId){
+  if(photoUrls[clientId]) return photoUrls[clientId];
+  try {
+    const rec = await photoStore.get(clientId);
+    if(!rec) return null;
+    return (photoUrls[clientId] = URL.createObjectURL(new Blob([rec.data], {type: rec.type})));
+  } catch(e){ return null; }
+}
+function dropPhotoUrl(clientId){ if(photoUrls[clientId]){ URL.revokeObjectURL(photoUrls[clientId]); delete photoUrls[clientId]; } }
+// Fill in thumbnails after a render (they come from IndexedDB, which is asynchronous).
+function fillPhotoThumbs(root){
+  (root || document).querySelectorAll('img[data-photo]:not([src])').forEach(async img=>{
+    const url = await photoThumbUrl(img.dataset.photo);
+    if(url) img.src = url; else img.replaceWith(Object.assign(document.createElement('span'), {className: 'ph-gone', textContent: 'Not on this phone'}));
+  });
+}
 
 function srPrefix(){ return `${STORE_PREFIX}sr:${state.currentUser.username}:`; }
 function srKeyNew(genId){ return srPrefix() + 'new:' + (genId || 'none'); }
@@ -848,7 +990,9 @@ function srEntries(){
 const SR_STATUS = {draft: 'Draft', queued: 'Not sent yet', rejected: 'Needs fixing', conflict: 'Changed by someone else'};
 function outboxCounts(){
   const all = srEntries();
-  return {queued: all.filter(e=>e.status==='queued').length, attention: all.filter(e=>e.status==='rejected'||e.status==='conflict').length,
+  return {queued: all.filter(e=>e.status==='queued' && !e.serviceRecordId).length,
+          photos: all.filter(e=>e.status==='queued' && e.serviceRecordId).length,
+          attention: all.filter(e=>e.status==='rejected'||e.status==='conflict').length,
           drafts: all.filter(e=>e.status==='draft').length, all: all.length};
 }
 
@@ -946,7 +1090,8 @@ let srTimer = null, srInterval = null, srLastSaved = '';
 function srSnapshot(f){
   const answers = {};
   Object.keys(f.answers).forEach(k => { const a = f.answers[k]; answers[k] = [a.value, a.na, a.note]; });
-  return JSON.stringify({g: f.generatorId, c: f.customerId, fields: f.fields, answers});
+  return JSON.stringify({g: f.generatorId, c: f.customerId, fields: f.fields, answers,
+                         p: (f.photos || []).map(p=>p.clientId + ':' + p.state)});
 }
 function srDirty(){ const f = state.srForm; return !!f && srSnapshot(f) !== f.initial; }
 function srVersion(f){ return f.checklistVersion ? checklistVersion(f.checklistVersion) : null; }
@@ -973,6 +1118,7 @@ function srFormFromEntry(key, e, error){
 
 function srShow(f){
   state.srForm = f;
+  srCheckPhotos(f);
   srLastSaved = srSnapshot(f);
   clearInterval(srInterval);
   srInterval = setInterval(()=>{ if(srDirty()) srPersist(); }, 5000);
@@ -1013,7 +1159,7 @@ function openServiceForm(opts){
              customerId: lockedCustomerId, lockedCustomer: !!lockedCustomerId, recordId: null, baseUpdatedAt: null,
              checklistVersion: version ? version.id : null, hasChecklist: !!version,
              fields: {serviceDate: today(), nextServiceDate: oneYearFromToday(), notes: '', noChecklist: false},
-             answers: blankAnswers(version), entryExists: false};
+             answers: blankAnswers(version), photos: [], entryExists: false};
   f.initial = srSnapshot(f);
   srShow(f);
 }
@@ -1053,6 +1199,7 @@ function srExistingDialog(key, e, startOver){
 function srOpenEntry(key){
   const e = store.get(key);
   if(!e) return;
+  if(e.serviceRecordId){ goTo('service-records'); return; }  // already on the server: only its photos are here
   if(outboxSendingKey === key){ showToast('Sending it right now. Try again in a moment.'); return; }
   if(e.status === 'conflict') return openConflict(key);
   const error = e.status === 'rejected' ? e.lastError : null;
@@ -1060,9 +1207,10 @@ function srOpenEntry(key){
   srShow(srFormFromEntry(key, e, error));
 }
 function confirmDiscard(key, after){
-  askDialog({title: 'Discard changes?', message: 'What you entered on this form will be deleted from this phone. This can’t be undone.',
+  const n = entryPhotoIds(store.get(key)).length;
+  askDialog({title: 'Discard changes?', message: `What you entered on this form${n ? ` and its ${n} photo${n===1?'':'s'}` : ''} will be deleted from this phone. This can’t be undone.`,
     buttons: [{label: 'Keep editing', cls: 'btn-secondary'},
-              {label: 'Discard', cls: 'btn-danger', run: ()=>{ store.remove(key); outboxChanged(true); if(after) after(); }}]});
+              {label: 'Discard', cls: 'btn-danger', run: ()=>{ discardPhotos(entryPhotoIds(store.get(key))); store.remove(key); outboxChanged(true); if(after) after(); }}]});
 }
 function discardEntry(key){ confirmDiscard(key, ()=>{ if(!state.modal) render(); }); }
 
@@ -1086,7 +1234,7 @@ function srCancel(){
   if(srDirty()){
     return askDialog({title: 'Discard changes?', message: 'What you entered on this form will be deleted from this phone. This can’t be undone.',
       buttons: [{label: 'Keep editing', cls: 'btn-secondary'},
-                {label: 'Discard', cls: 'btn-danger', run: ()=>{ store.remove(f.key); state.srForm = null; outboxChanged(true); leave(); }}]});
+                {label: 'Discard', cls: 'btn-danger', run: ()=>{ discardPhotos((f.photos || []).map(p=>p.clientId)); store.remove(f.key); state.srForm = null; outboxChanged(true); leave(); }}]});
   }
   leave();
 }
@@ -1139,6 +1287,8 @@ function srChanged(key){
     const row = document.getElementById('ck-' + key);
     const hint = document.getElementById(`ck-${key}-hint`);
     if(item && hint){ const h = ckHint(item, f.answers[key]); hint.className = 'ck-hint' + (h ? ' ' + h.cls : ''); hint.textContent = h ? h.text : ''; }
+    const ph = document.getElementById(`ck-${key}-photos`);
+    if(item && ph && ph.dataset.shown !== String(ckPhotosShown(item, f.answers[key]))) srRefreshPhotos(key);
     if(row && item && ckAnswered(item, f.answers[key])) row.classList.remove('missing');
   }
   const progress = document.getElementById('sr-progress');
@@ -1169,6 +1319,7 @@ function srRefreshForm(focusId){
   ov.outerHTML = renderModal();
   const fresh = document.getElementById('modal-overlay');
   linkFormLabels(fresh);
+  fillPhotoThumbs(fresh);
   const m = fresh.querySelector('.modal'); if(m) m.scrollTop = scroll;
   if(active){ const el = document.getElementById(active); if(el) el.focus({preventScroll: true}); }
 }
@@ -1176,6 +1327,7 @@ function srRefreshItem(key, focusId){
   const row = document.getElementById('ck-' + key), item = srItem(key);
   if(!row || !item) return;
   row.outerHTML = ckItemHtml(item, state.srForm.answers[key]);
+  fillPhotoThumbs(document.getElementById('ck-' + key));
   const el = focusId && document.getElementById(focusId);
   if(el) el.focus({preventScroll: true});
 }
@@ -1283,11 +1435,140 @@ function ckItemHtml(item, a){
     <div class="ck-label">${esc(item.label)}${range ? ` <span class="ck-range">normal ${esc(range)}</span>` : ''}</div>
     ${controls}
     <div class="ck-hint${hint ? ' ' + hint.cls : ''}" id="${id}-hint" aria-live="polite">${hint ? esc(hint.text) : ''}</div>
+    ${ckPhotosHtml(item, a)}
     ${a.noteOpen || a.note
       ? `<textarea class="ck-note" id="${id}-note" maxlength="500" data-ck="${esc(item.key)}" oninput="ckNote(this)" aria-label="${esc(item.label)} note" placeholder="${item.noteRequiredWhenFlagged ? 'Which codes?' : 'Note (optional)'}">${esc(a.note)}</textarea>`
       : `<button type="button" class="link-btn ck-note-btn" data-ck="${esc(item.key)}" onclick="ckOpenNote(this)">+ Note</button>`}
   </div>`;
 }
+/* ---- problem photos on flagged checklist items (new records only) ---- */
+// The form lists its photos in f.photos: {clientId, checklistItem, state, error, takenAt}. state:
+// 'saving' (being made smaller / kept), 'saved' (kept in IndexedDB), 'failed' (couldn't be kept: the camera
+// file is still in memory for Try again), 'missing' (the draft names it but this phone no longer has it).
+function ckPhotosShown(item, a){
+  const f = state.srForm;
+  if(!f || f.kind !== 'new' || !f.photos) return false;
+  return ckFlagged(item, a) || f.photos.some(p=>p.checklistItem === item.key);
+}
+function ckPhotosHtml(item, a){
+  const shown = ckPhotosShown(item, a);
+  return `<div class="ck-photos" id="ck-${esc(item.key)}-photos" data-shown="${shown}">${shown ? ckPhotosInner(item) : ''}</div>`;
+}
+function ckPhotosInner(item){
+  const f = state.srForm;
+  const mine = f.photos.filter(p=>p.checklistItem === item.key);
+  const k = esc(item.key);
+  const tiles = mine.map(p=>{
+    const id = esc(p.clientId);
+    if(p.state === 'saving') return `<div class="ph-tile"><span class="ph-wait">Saving…</span></div>`;
+    if(p.state === 'failed' || p.state === 'missing'){
+      const msg = p.state === 'missing' ? 'Not on this phone any more. Remove it and take it again.' : (p.error || 'Not kept on this phone.');
+      return `<div class="ph-tile bad" role="alert"><div class="ph-msg">${esc(msg)}</div><div class="ph-acts">
+        ${p.state === 'failed' && photoFiles[p.clientId] ? `<button type="button" data-photo-id="${id}" onclick="phRetry(this.dataset.photoId)">Try again</button>` : ''}
+        <button type="button" data-photo-id="${id}" onclick="phRemove(this.dataset.photoId)">Remove</button></div></div>`;
+    }
+    return `<div class="ph-tile"><img data-photo="${id}" alt="Photo for ${esc(item.label)}"><div class="ph-acts">
+      <button type="button" data-photo-id="${id}" onclick="phRemove(this.dataset.photoId)">Remove</button></div></div>`;
+  }).join('');
+  return `<div class="ph-row">${tiles}
+    <label class="ph-add"><input type="file" accept="image/*" capture="environment" data-ck="${k}" onchange="ckPhoto(this)" aria-label="Take a photo of ${esc(item.label)}">📷 ${mine.length ? 'Another photo' : 'Take a photo'}</label>
+    <label class="link-btn ph-lib"><input type="file" accept="image/*" data-ck="${k}" onchange="ckPhoto(this)">or choose one</label></div>
+    ${storagePersisted === false && mine.length ? `<div class="ph-note">Photos are kept on this phone until they’re sent. Add Watt Watch to the Home Screen so the phone doesn’t clear them when it’s low on space.</div>` : ''}`;
+}
+function srRefreshPhotos(key){
+  const box = document.getElementById(`ck-${key}-photos`), item = srItem(key);
+  if(!box || !item || !state.srForm) return;
+  const shown = ckPhotosShown(item, state.srForm.answers[key]);
+  box.dataset.shown = String(shown);
+  box.innerHTML = shown ? ckPhotosInner(item) : '';
+  fillPhotoThumbs(box);
+}
+async function ckPhoto(input){
+  const f = state.srForm, key = input.dataset.ck;
+  const file = input.files && input.files[0];
+  input.value = '';
+  if(!f || !file) return;
+  const p = {clientId: newClientId(), checklistItem: key, state: 'saving', error: null, takenAt: new Date().toISOString()};
+  photoFiles[p.clientId] = file;
+  f.photos.push(p);
+  srRefreshPhotos(key);
+  await phKeep(f, p);
+}
+// Make the photo smaller and keep it in IndexedDB; only then does it count as taken.
+async function phKeep(f, p){
+  const file = photoFiles[p.clientId];
+  try {
+    const ready = await preparePhoto(file, 'detail');
+    await photoStore.put({clientId: p.clientId, username: state.currentUser.username, checklistItem: p.checklistItem,
+                          takenAt: p.takenAt, ...ready});
+    p.state = 'saved'; p.error = null; p.bytes = ready.bytes;
+    delete photoFiles[p.clientId];
+  } catch(e){
+    p.state = 'failed';
+    p.error = e && /process the photo/.test(e.message) ? e.message : photoStoreError(e);
+  }
+  if(state.srForm !== f) return;
+  srRefreshPhotos(p.checklistItem);
+  srChanged();
+  srPersist();  // the draft names the photo as soon as it's kept
+  if(p.state === 'failed') showToast(p.error);
+}
+async function phRetry(clientId){
+  const f = state.srForm; if(!f) return;
+  const p = f.photos.find(x=>x.clientId === clientId);
+  if(!p || !photoFiles[clientId]) return;
+  p.state = 'saving'; srRefreshPhotos(p.checklistItem);
+  await phKeep(f, p);
+}
+function phRemove(clientId){
+  const f = state.srForm; if(!f) return;
+  const p = f.photos.find(x=>x.clientId === clientId);
+  if(!p) return;
+  const remove = async ()=>{
+    f.photos = f.photos.filter(x=>x.clientId !== clientId);
+    delete photoFiles[clientId];
+    dropPhotoUrl(clientId);
+    try { await photoStore.remove(clientId); } catch(e){}
+    if(state.srForm !== f) return;
+    srRefreshPhotos(p.checklistItem); srChanged(); srPersist();
+  };
+  if(p.state !== 'saved') return remove();
+  askDialog({title: 'Remove this photo?', message: 'It will be deleted from this phone.',
+    buttons: [{label: 'Keep it', cls: 'btn-secondary'}, {label: 'Remove', cls: 'btn-danger', run: remove}]});
+}
+// A resumed draft names its photos: check this phone still has each of them.
+async function srCheckPhotos(f){
+  if(!f.photos || !f.photos.length) return;
+  let changed = false;
+  for(const p of f.photos){
+    if(p.state === 'failed' && photoFiles[p.clientId]) continue;
+    let rec = null;
+    try { rec = await photoStore.get(p.clientId); } catch(e){}
+    const next = rec ? 'saved' : (p.state === 'saving' && photoFiles[p.clientId] ? 'saving' : 'missing');
+    if(next !== p.state){ p.state = next; changed = true; }
+  }
+  if(changed && state.srForm === f){ [...new Set(f.photos.map(p=>p.checklistItem))].forEach(srRefreshPhotos); srChanged(); }
+}
+function srPhotoProblem(f){
+  const photos = f.kind === 'new' ? (f.photos || []) : [];
+  const saving = photos.find(p=>p.state === 'saving');
+  if(saving) return {message: 'A photo is still being saved on this phone. Wait a moment, then save.', focus: 'ck-' + saving.checklistItem};
+  const bad = photos.find(p=>p.state === 'failed' || p.state === 'missing');
+  if(bad) return {message: 'A photo couldn’t be kept on this phone. Try again, or remove it.', focus: 'ck-' + bad.checklistItem};
+  if(photos.length && !srShowsChecklist(f)) return {message: 'Photos go with checklist items. Keep the checklist, or remove the photos first.', focus: 'sr-noChecklist'};
+  return null;
+}
+// Deletes the photos a discarded form or entry named (after the user confirmed the discard).
+function discardPhotos(ids){
+  return Promise.all((ids || []).map(id=>{ delete photoFiles[id]; dropPhotoUrl(id); return photoStore.remove(id).catch(()=>{}); }));
+}
+function entryPhotoIds(e){
+  if(!e) return [];
+  const ids = new Set(((e.form && e.form.photos) || []).map(p=>p.clientId));
+  ((e.payload && e.payload.photos) || []).forEach(p=>ids.add(p.clientId));
+  return [...ids];
+}
+
 function ckSegHtml(item, value, label, checked, type){
   const flag = item.flagOn && value === item.flagOn ? ' flag' : '';
   const name = `ck-${item.key}${type === 'checkbox' ? '-na' : ''}`;
@@ -1300,6 +1581,8 @@ function srValidate(f){
   if(f.kind === 'new' && !f.generatorId) return {message: 'Choose the generator.', focus: f.customerId ? 'sr-generator' : 'sr-customer'};
   if(!f.fields.serviceDate) return {message: 'Service date is required.', focus: 'sr-serviceDate'};
   if(f.fields.serviceDate > today()) return {message: 'The service date can’t be in the future.', focus: 'sr-serviceDate'};
+  const photoProblem = srPhotoProblem(f);
+  if(photoProblem) return photoProblem;
   const version = srVersion(f);
   if(!srShowsChecklist(f) || (f.kind === 'edit' && !version)) return null;
   if(!version) return {message: 'The checklist couldn’t be loaded, so this visit can’t be saved yet. Reload when you have signal.', focus: null};
@@ -1332,6 +1615,8 @@ function srPayload(f){
       const a = f.answers[i.key];
       p.answers[i.key] = a.na ? {na: true, note: a.note.trim()} : {value: ckParse(i, a), note: a.note.trim()};
     });
+    const photos = f.kind === 'new' ? (f.photos || []).filter(x=>x.state === 'saved') : [];
+    if(photos.length) p.photos = photos.map(x=>({clientId: x.clientId, checklistItem: x.checklistItem}));
   }
   return p;
 }
@@ -1360,7 +1645,14 @@ function srSubmit(e){
     const result = await sendEntry(f.key, entry);
     f.sending = false;
     if(state.srForm !== f) return;  // signed out meanwhile
-    if(result.outcome === 'sent'){
+    if(result.recordSent && result.outcome !== 'sent'){
+      // The record is on the server; only (some of) its photos are still on this phone.
+      state.srForm = null; clearInterval(srInterval); clearTimeout(srTimer);
+      closeModal();
+      showToast(result.outcome === 'rejected'
+        ? `Service record added, but ${result.err.message.charAt(0).toLowerCase() + result.err.message.slice(1)} See On this phone in Service records.`
+        : 'Service record added. Its photos are kept on this phone and will send by themselves when you have signal.');
+    } else if(result.outcome === 'sent'){
       state.srForm = null; clearInterval(srInterval); clearTimeout(srTimer);
       closeModal();
       const rec = (result.data.history || []).find(h=>h.id===result.data.serviceRecordId);
@@ -1388,28 +1680,93 @@ function srSubmit(e){
 // itself (400 invalid, 403, 404, 409 conflict or invoiced, 500 bug) is not.
 function isRetryable(err){ return err.status === 0 || err.status === 408 || err.status === 429 || (err.status >= 500 && !err.appError); }
 async function sendEntry(key, entry){
-  const path = entry.kind === 'edit' ? '/service-records/' + entry.form.recordId : '/generators/' + entry.form.generatorId + '/service-records';
   outboxSendingKey = key;
   try{
-    const updated = await apiCall(path, {method: entry.kind === 'edit' ? 'PUT' : 'POST', body: JSON.stringify(entry.payload)});
-    store.remove(key);
-    const idx = state.generators.findIndex(g=>g.id===updated.id);
-    if(idx >= 0) state.generators[idx] = updated; else state.generators.push(updated);
-    return {outcome: 'sent', data: updated};
-  } catch(err){
-    entry.lastTriedAt = new Date().toISOString();
-    if(isRetryable(err)){ entry.lastError = 'No connection when it was last tried.'; store.set(key, entry); return {outcome: 'retry', err}; }
-    if(err.status === 401){ entry.lastError = 'Sign in to send it.'; store.set(key, entry); return {outcome: 'auth', err}; }
-    if(err.code === 'stale'){
-      entry.status = 'conflict'; entry.lastError = err.message; store.set(key, entry);
-      await refreshGeneratorsQuietly();
-      return {outcome: 'conflict', err};
+    if(!entry.serviceRecordId){
+      const path = entry.kind === 'edit' ? '/service-records/' + entry.form.recordId : '/generators/' + entry.form.generatorId + '/service-records';
+      let updated;
+      try { updated = await apiCall(path, {method: entry.kind === 'edit' ? 'PUT' : 'POST', body: JSON.stringify(entry.payload)}); }
+      catch(err){ return await recordFailed(key, entry, err); }
+      mergeGenerator(updated);
+      const photos = entry.kind === 'new' ? (entry.payload.photos || []) : [];
+      if(!photos.length){ store.remove(key); return {outcome: 'sent', data: updated}; }
+      // The record is on the server; its photos follow. The entry moves to its own key, so the unit's
+      // new-record form is free again, and it can never be opened as a form (that would log it twice).
+      entry.serviceRecordId = updated.serviceRecordId;
+      entry.recordSentAt = new Date().toISOString();
+      entry.photosDone = []; entry.photoErrors = {}; entry.lastError = null;
+      const photoKey = srPrefix() + 'photos:' + updated.serviceRecordId;
+      if(!store.set(photoKey, entry)){ store.set(key, entry); } else { store.remove(key); key = photoKey; }
     }
-    entry.status = 'rejected'; entry.lastError = err.message; store.set(key, entry);
-    return {outcome: 'rejected', err};
+    return await sendPhotos(key, entry);
   } finally {
     outboxSendingKey = null;
   }
+}
+async function recordFailed(key, entry, err){
+  entry.lastTriedAt = new Date().toISOString();
+  if(isRetryable(err)){ entry.lastError = 'No connection when it was last tried.'; store.set(key, entry); return {outcome: 'retry', err}; }
+  if(err.status === 401){ entry.lastError = 'Sign in to send it.'; store.set(key, entry); return {outcome: 'auth', err}; }
+  if(err.code === 'stale'){
+    entry.status = 'conflict'; entry.lastError = err.message; store.set(key, entry);
+    await refreshGeneratorsQuietly();
+    return {outcome: 'conflict', err};
+  }
+  entry.status = 'rejected'; entry.lastError = err.message; store.set(key, entry);
+  return {outcome: 'rejected', err};
+}
+function mergeGenerator(updated){
+  if(!updated || !updated.id) return;
+  const idx = state.generators.findIndex(g=>g.id===updated.id);
+  const {attachment, receivedSha256, replayed, ...gen} = updated;
+  if(idx >= 0) state.generators[idx] = {...state.generators[idx], ...gen}; else state.generators.push(gen);
+}
+// Each photo is sent on its own, oldest first, with its id (so a retry never stores it twice) and its
+// SHA-256 (so a damaged upload is refused and sent again). It leaves this phone only once the server has it.
+async function sendPhotos(key, entry){
+  for(const p of entry.payload.photos){
+    if(entry.photosDone.includes(p.clientId) || entry.photoErrors[p.clientId]) continue;
+    let rec;
+    try { rec = await photoStore.get(p.clientId); }
+    catch(e){ entry.lastError = 'This phone couldn’t read its saved photos. It will try again.'; store.set(key, entry); return {outcome: 'retry', err: e, recordSent: true}; }
+    if(!rec){
+      entry.photoErrors[p.clientId] = {missing: true, message: 'This photo is no longer on this phone (the phone may have cleared it).'};
+      store.set(key, entry);
+      continue;
+    }
+    const sha = await sha256Hex(rec.data);
+    const body = new FormData();
+    body.append('file', new Blob([rec.data], {type: rec.type}), rec.name || 'photo.jpg');
+    try {
+      const out = await apiCall(`/service-records/${entry.serviceRecordId}/photos?clientId=${encodeURIComponent(p.clientId)}`,
+                                {method: 'POST', body, headers: sha ? {'X-Content-SHA256': sha} : {}});
+      if(sha && out.receivedSha256 !== sha){ const e = new Error('The photo was damaged on the way.'); e.status = 0; throw e; }
+      mergeGenerator(out);
+      entry.photosDone.push(p.clientId);
+      store.set(key, entry);
+      dropPhotoUrl(p.clientId);
+      try { await photoStore.remove(p.clientId); } catch(e){}
+    } catch(err){
+      entry.lastTriedAt = new Date().toISOString();
+      if(isRetryable(err) || err.code === 'damaged'){
+        entry.lastError = 'Photos not sent yet: no connection when last tried.'; store.set(key, entry);
+        return {outcome: 'retry', err, recordSent: true};
+      }
+      if(err.status === 401){ entry.lastError = 'Sign in to send the photos.'; store.set(key, entry); return {outcome: 'auth', err, recordSent: true}; }
+      entry.photoErrors[p.clientId] = {message: err.message};
+      store.set(key, entry);
+    }
+  }
+  const problems = Object.keys(entry.photoErrors).length;
+  if(problems){
+    entry.status = 'rejected';
+    entry.lastError = `${problems} photo${problems===1?'':'s'} couldn’t be sent.`;
+    store.set(key, entry);
+    return {outcome: 'rejected', err: {message: entry.lastError}, recordSent: true};
+  }
+  store.remove(key);
+  const gen = state.generators.find(g=>g.history.some(h=>h.id===entry.serviceRecordId));
+  return {outcome: 'sent', data: {...(gen || {history: []}), serviceRecordId: entry.serviceRecordId}};
 }
 async function refreshGeneratorsQuietly(){
   try { state.generators = await apiCall('/generators'); } catch(e){}
@@ -1427,7 +1784,7 @@ async function flushOutbox(manual){
       const queued = srEntries().filter(e=>e.status==='queued' && e.key!==open).sort((a,b)=>(a.queuedAt||'').localeCompare(b.queuedAt||''));
       for(const e of queued){
         const fresh = store.get(e.key);
-        if(!fresh || fresh.status !== 'queued') continue;
+        if(!fresh || fresh.status !== 'queued' || e.key === outboxSendingKey) continue;
         const r = await sendEntry(e.key, fresh);
         if(r.outcome === 'sent') sent++;
         else if(r.outcome === 'retry' || r.outcome === 'auth'){ stuck = true; break; }
@@ -1461,18 +1818,19 @@ function outboxChanged(barsOnly){
 }
 function navOutboxHtml(){
   const c = outboxCounts();
-  const n = c.queued + c.attention;
+  const n = c.queued + c.photos + c.attention;
   return n ? `<span id="nav-outbox" class="nav-outbox" title="Kept on this phone, not sent yet">${n} not sent</span>` : `<span id="nav-outbox"></span>`;
 }
 function outboxBarHtml(){
   const c = outboxCounts();
   const parts = [];
   if(state.offlineData) parts.push(`<div class="offline-bar">Offline: showing data from ${esc(fmtWhen(state.offlineData))}. New records are kept on this phone.</div>`);
-  if(c.queued || c.attention){
+  if(c.queued || c.photos || c.attention){
     const what = [c.queued ? `${c.queued} service record${c.queued===1?'':'s'} not sent yet` : '',
+                  c.photos ? `photos for ${c.photos} record${c.photos===1?'':'s'} not sent yet` : '',
                   c.attention ? `${c.attention} need${c.attention===1?'s':''} attention` : ''].filter(Boolean).join(' · ');
-    parts.push(`<div class="outbox-bar" role="status"><span>${esc(what)}</span>
-      <span class="outbox-actions">${c.queued ? `<button class="btn btn-sm btn-secondary" onclick="flushOutbox(true)">Send now</button>` : ''}
+    parts.push(`<div class="outbox-bar" role="status"><span>${esc(what.charAt(0).toUpperCase() + what.slice(1))}</span>
+      <span class="outbox-actions">${c.queued || c.photos ? `<button class="btn btn-sm btn-secondary" onclick="flushOutbox(true)">Send now</button>` : ''}
       <button class="btn btn-sm btn-ghost" onclick="goTo('service-records')">View</button></span></div>`);
   }
   return parts.join('');
@@ -1480,22 +1838,94 @@ function outboxBarHtml(){
 // "On this phone": everything kept on this device for this user, on the Service records page.
 function onThisPhoneHtml(){
   const entries = srEntries().sort((a,b)=>(b.savedAt||'').localeCompare(a.savedAt||''));
-  if(!entries.length) return '';
+  const photoBox = `<div id="phone-photos"></div>`;
+  setTimeout(refreshPhonePhotos, 0);
+  if(!entries.length) return photoBox;
   return `<div class="section-head"><h2>On this phone</h2>
       ${entries.some(e=>e.status==='queued') ? `<div class="section-actions"><button class="btn btn-secondary btn-sm" onclick="flushOutbox(true)">Send now</button></div>` : ''}</div>
-    <div class="panel"><div class="phone-list">${entries.map(e=>`
+    <div class="panel"><div class="phone-list">${entries.map(e=> e.serviceRecordId ? photoEntryRowHtml(e) : `
       <div class="phone-row">
         <div class="phone-main">
           <div><span class="badge ${e.status==='draft'?'badge-none':e.status==='queued'?'badge-warn':'badge-due'}">${esc(SR_STATUS[e.status] || e.status)}</span>
             <span class="name-cell">${e.kind==='edit' ? 'Edit: ' : ''}${esc(e.label || 'Service record')}</span></div>
-          <div class="sub-cell">Visit ${fmtDate(e.form && e.form.fields ? e.form.fields.serviceDate : '')} · saved ${esc(fmtWhen(e.queuedAt || e.savedAt))}${e.lastError && e.status!=='draft' ? ` · ${esc(e.lastError)}` : ''}</div>
+          <div class="sub-cell">Visit ${fmtDate(e.form && e.form.fields ? e.form.fields.serviceDate : '')} · saved ${esc(fmtWhen(e.queuedAt || e.savedAt))}${entryPhotoIds(e).length ? ` · ${entryPhotoIds(e).length} photo${entryPhotoIds(e).length===1?'':'s'}` : ''}${e.lastError && e.status!=='draft' ? ` · ${esc(e.lastError)}` : ''}</div>
         </div>
         <div class="phone-actions">
           <button class="btn btn-sm btn-ghost" data-key="${esc(e.key)}" onclick="srOpenEntry(this.dataset.key)">${e.status==='conflict'?'Compare':'Open'}</button>
           <button class="btn btn-sm btn-ghost" data-key="${esc(e.key)}" onclick="discardEntry(this.dataset.key)">Discard</button>
         </div>
       </div>`).join('')}</div></div>
-    <div class="sub-cell" style="margin-top:6px;">Kept only on this phone until sent. Drafts aren’t sent until you open them and save.</div>`;
+    <div class="sub-cell" style="margin-top:6px;">Kept only on this phone until sent. Drafts aren’t sent until you open them and save.</div>
+    ${photoBox}`;
+}
+// A record already on the server whose photos are still (partly) here.
+function photoEntryRowHtml(e){
+  const total = (e.payload.photos || []).length, done = (e.photosDone || []).length;
+  const errors = e.photoErrors || {};
+  const bad = Object.keys(errors);
+  const item = id => { const p = e.payload.photos.find(x=>x.clientId===id); const v = checklistVersion(e.payload.checklistVersion || (e.form && e.form.checklistVersion));
+                       const i = p && v ? v.items.find(x=>x.key===p.checklistItem) : null; return i ? i.label : 'Photo'; };
+  return `<div class="phone-row" style="flex-wrap:wrap;">
+    <div class="phone-main">
+      <div><span class="badge ${bad.length ? 'badge-due' : 'badge-warn'}">${bad.length ? 'Photo problem' : 'Photos not sent yet'}</span>
+        <span class="name-cell">${esc(e.label || 'Service record')}</span></div>
+      <div class="sub-cell">Record sent ${esc(fmtWhen(e.recordSentAt))} · ${done} of ${total} photo${total===1?'':'s'} sent${e.lastError && !bad.length ? ` · ${esc(e.lastError)}` : ''}</div>
+      ${bad.map(id=>`<div class="sub-cell" style="color:var(--danger);margin-top:4px;" role="alert">${esc(item(id))}: ${esc(errors[id].message)}
+        <span style="white-space:nowrap;">${errors[id].missing ? '' : `<button class="link-btn" data-key="${esc(e.key)}" data-photo-id="${esc(id)}" onclick="photoEntryRetry(this.dataset.key, this.dataset.photoId)">Try again</button> · `}<button class="link-btn" data-key="${esc(e.key)}" data-photo-id="${esc(id)}" onclick="photoEntryDiscard(this.dataset.key, this.dataset.photoId)">Discard photo</button></span></div>`).join('')}
+    </div>
+  </div>`;
+}
+function photoEntryRetry(key, clientId){
+  const e = store.get(key); if(!e || !e.photoErrors) return;
+  delete e.photoErrors[clientId];
+  if(!Object.keys(e.photoErrors).length){ e.status = 'queued'; e.lastError = null; }
+  store.set(key, e);
+  outboxChanged(false);
+  flushOutbox(true);
+}
+function photoEntryDiscard(key, clientId){
+  askDialog({title: 'Discard this photo?', message: 'It will be deleted from this phone and won’t reach the office. The office will see that it never arrived.',
+    buttons: [{label: 'Keep it', cls: 'btn-secondary'}, {label: 'Discard photo', cls: 'btn-danger', run: ()=>{
+      const e = store.get(key); if(!e) return;
+      e.payload.photos = e.payload.photos.filter(p=>p.clientId !== clientId);
+      if(e.photoErrors) delete e.photoErrors[clientId];
+      discardPhotos([clientId]);
+      const left = e.payload.photos.filter(p=>!(e.photosDone || []).includes(p.clientId));
+      if(!left.length) store.remove(key);
+      else { if(!Object.keys(e.photoErrors || {}).length){ e.status = 'queued'; e.lastError = null; } store.set(key, e); }
+      outboxChanged(false);
+    }}]});
+}
+// Storage use, and photos kept here that no record or draft names any more (never deleted by themselves).
+async function refreshPhonePhotos(){
+  const box = document.getElementById('phone-photos');
+  if(!box || !state.currentUser) return;
+  const mine = await photoStore.mine();
+  const named = new Set(srEntries().flatMap(entryPhotoIds));
+  if(state.srForm) (state.srForm.photos || []).forEach(p=>named.add(p.clientId));
+  const strays = mine.filter(p=>!named.has(p.clientId));
+  let free = null;
+  try { if(navigator.storage && navigator.storage.estimate){ const est = await navigator.storage.estimate(); free = est.quota - est.usage; } } catch(e){}
+  const bytes = mine.reduce((n, p)=>n + (p.bytes || 0), 0);
+  const parts = [];
+  if(mine.length) parts.push(`<div class="sub-cell" style="margin-top:6px;">Photos kept on this phone: ${mine.length} (${esc(fmtBytes(bytes))})${free != null ? ` · free for this app: ${esc(fmtBytes(free))}` : ''}</div>`);
+  if(free != null && free < 100 * 1024 * 1024 && mine.length) parts.push(`<div class="notice">This phone is almost out of space for photos. Send what’s waiting (or free up space) before taking more.</div>`);
+  if(storagePersisted === false && mine.length) parts.push(`<div class="notice">This phone may clear kept photos when it’s low on space. Add Watt Watch to the Home Screen to keep them safe until they’re sent.</div>`);
+  if(strays.length) parts.push(`<div class="section-head"><h2>Photos not in any record</h2></div>
+    <div class="panel"><div class="phone-list">${strays.map(p=>`<div class="phone-row">
+      <div class="phone-main" style="display:flex;gap:10px;align-items:center;"><div class="ph-tile"><img data-photo="${esc(p.clientId)}" alt="Kept photo"></div>
+        <div class="sub-cell">Taken ${esc(fmtWhen(p.takenAt))}. Its record or draft was removed, but the photo was kept.</div></div>
+      <div class="phone-actions"><button class="btn btn-sm btn-ghost" data-photo-id="${esc(p.clientId)}" onclick="discardStrayPhoto(this.dataset.photoId)">Discard</button></div>
+    </div>`).join('')}</div></div>`);
+  box.innerHTML = parts.join('');
+  fillPhotoThumbs(box);
+}
+function discardStrayPhoto(clientId){
+  askDialog({title: 'Discard this photo?', message: 'It will be deleted from this phone. This can’t be undone.',
+    buttons: [{label: 'Keep it', cls: 'btn-secondary'}, {label: 'Discard', cls: 'btn-danger', run: async ()=>{
+      await discardPhotos([clientId]);
+      refreshPhonePhotos();
+    }}]});
 }
 
 /* ---- conflicts: someone else changed the record before a kept edit was sent ---- */
@@ -1637,6 +2067,52 @@ function checklistDetailHtml(r){
   }).join('')}<div class="sub-cell" style="margin-top:8px;">Checklist version ${esc(version.id)}</div></div>`;
 }
 
+/* ---- photos taken at a visit (office view) ---- */
+function recordPhotoAttachments(r){
+  const g = state.generators.find(x=>x.id===r.generatorId);
+  return g ? (g.attachments || []).filter(a=>a.serviceRecordId === r.id) : [];
+}
+function photosBadgeHtml(r){
+  const p = r.photos;
+  if(!p || !p.missing.length) return '';
+  return p.overdue ? `<span class="badge badge-due">Photos missing (${p.arrived} of ${p.expected})</span>`
+                   : `<span class="badge badge-warn">Photos arriving (${p.arrived} of ${p.expected})</span>`;
+}
+function recordPhotosHtml(r){
+  const atts = recordPhotoAttachments(r);
+  const version = r.checklistVersion ? checklistVersion(r.checklistVersion) : null;
+  const label = key => { const i = version && version.items.find(x=>x.key===key); return i ? i.label : 'Photo'; };
+  const p = r.photos;
+  let box = '';
+  if(p && p.missing.length){
+    box = `<div class="photos-box ${p.overdue ? 'overdue' : ''}" role="status">
+      <div class="fu-title">${p.overdue ? `${p.missing.length} photo${p.missing.length===1?' has':'s have'} not arrived after ${PHOTOS_OVERDUE_DAYS} days`
+                                        : `${p.arrived} of ${p.expected} photos have arrived`}</div>
+      <div>${p.overdue ? `${p.missing.length===1 ? 'It was' : 'They were'} taken on the phone but never sent. Ask the tech to open the app with signal.` : 'The rest are still on the tech’s phone and will send when it has signal.'}</div>
+      ${p.missing.map(m=>`<div class="sub-cell">Waiting for: ${esc(label(m.checklistItem))}</div>`).join('')}
+      ${p.overdue && can('service.follow_up') ? `<div style="margin-top:8px;"><button type="button" class="btn btn-ghost btn-sm" onclick="markPhotosLost(this, ${r.id})">Mark ${p.missing.length===1?'it':'them'} lost</button></div>` : ''}
+    </div>`;
+  }
+  if(!atts.length && !box) return '';
+  return `${box}${atts.length ? `<div class="field-row" style="display:block;"><div class="field-label">Photos</div>
+    <div class="ph-detail">${atts.map(a=>`<a href="${esc(a.url)}" target="_blank" rel="noopener" title="${esc(label(a.checklistItem))}">
+      <img src="${esc(a.url)}" alt="${esc(label(a.checklistItem))}" loading="lazy"></a>`).join('')}</div></div>` : ''}`;
+}
+const PHOTOS_OVERDUE_DAYS = 3;
+function markPhotosLost(btn, historyId){
+  const r = allServiceRecords().find(x=>x.id===historyId);
+  if(!r || !r.photos) return;
+  const ids = r.photos.missing.map(m=>m.clientId);
+  askDialog({title: 'Mark the photos lost?', message: `The record stops waiting for ${ids.length} photo${ids.length===1?'':'s'}. If ${ids.length===1?'it turns':'they turn'} up later, ${ids.length===1?'it':'they'} won’t be accepted. This is recorded in the audit log.`,
+    buttons: [{label: 'Keep waiting', cls: 'btn-secondary'}, {label: 'Mark lost', cls: 'btn-danger', run: async ()=>{
+      try {
+        mergeGenerator(await apiCall('/service-records/' + historyId + '/photos/lost', {method: 'POST', body: JSON.stringify({clientIds: ids})}));
+        render();
+        showToast('Marked lost.');
+      } catch(err){ await handleSaveError(err); }
+    }}]});
+}
+
 /* ============ ATTACHMENTS ============ */
 function submitAttachmentUpload(e, genId){
   e.preventDefault();
@@ -1732,6 +2208,7 @@ function render(){
   `;
   document.body.style.overflow = state.sidebarOpen ? 'hidden' : '';
   linkFormLabels(root);
+  fillPhotoThumbs(root);
   mountGenMap();
 }
 
@@ -2244,7 +2721,7 @@ function serviceRecordsTableHtml(rows, emptyMessage){
             <div class="name-cell">${esc(r.make)} ${esc(r.model)}</div>
             <div class="sub-cell">S/N ${esc(r.serial)}</div>
           </td>
-          <td class="wrap-any">${r.needsFollowUp ? `<div class="fu-line">${followUpBadgeHtml(r)} ${r.followUpHandledBy ? '' : esc((r.followUpReasons||[]).join(' · '))}</div>` : ''}${esc(r.detail)}${r.invoiced ? `<div class="sub-cell">Invoiced by ${esc(r.invoicedBy)||'—'} on ${fmtDate(r.invoicedAt)}</div>` : ''}</td>
+          <td class="wrap-any">${photosBadgeHtml(r) ? `<div class="fu-line">${photosBadgeHtml(r)}</div>` : ''}${r.needsFollowUp ? `<div class="fu-line">${followUpBadgeHtml(r)} ${r.followUpHandledBy ? '' : esc((r.followUpReasons||[]).join(' · '))}</div>` : ''}${esc(r.detail)}${r.invoiced ? `<div class="sub-cell">Invoiced by ${esc(r.invoicedBy)||'—'} on ${fmtDate(r.invoicedAt)}</div>` : ''}</td>
           <td class="m-hide" style="text-align:right;"><span class="btn btn-ghost btn-sm">View →</span></td>
         </tr>`;
       }).join('')}
@@ -2254,7 +2731,9 @@ function serviceRecordsTableHtml(rows, emptyMessage){
 function renderServiceRecordsPage(){
   const all = allServiceRecords().sort((a,b)=> b.date.localeCompare(a.date));
   const openFollowUps = all.filter(r=>r.needsFollowUp && !r.followUpHandledBy).length;
-  const records = state.srFollowUpOnly ? all.filter(r=>r.needsFollowUp && !r.followUpHandledBy) : all;
+  const photosOverdue = all.filter(r=>r.photos && r.photos.overdue).length;
+  let records = state.srFollowUpOnly ? all.filter(r=>r.needsFollowUp && !r.followUpHandledBy) : all;
+  if(state.srPhotosOverdueOnly) records = records.filter(r=>r.photos && r.photos.overdue);
   const needsReview = records.filter(r=>!r.invoiced);
   const invoiced = records.filter(r=>r.invoiced);
   return `
@@ -2267,7 +2746,9 @@ function renderServiceRecordsPage(){
     ${onThisPhoneHtml()}
     <div class="section-head"><h2>Needs review</h2>
       <div class="section-actions"><button class="chip ${state.srFollowUpOnly?'active':''}" aria-pressed="${state.srFollowUpOnly}"
-        onclick="state.srFollowUpOnly=!state.srFollowUpOnly; render();">Needs follow-up only (${openFollowUps})</button></div></div>
+        onclick="state.srFollowUpOnly=!state.srFollowUpOnly; render();">Needs follow-up only (${openFollowUps})</button>
+        ${photosOverdue || state.srPhotosOverdueOnly ? `<button class="chip ${state.srPhotosOverdueOnly?'active':''}" aria-pressed="${!!state.srPhotosOverdueOnly}"
+        onclick="state.srPhotosOverdueOnly=!state.srPhotosOverdueOnly; render();">Photos missing (${photosOverdue})</button>` : ''}</div></div>
     ${serviceRecordsTableHtml(needsReview, '<div class="big">Nothing to review</div>All logged service visits have been invoiced.')}
 
     <div class="section-head"><h2>Invoiced</h2></div>
@@ -2782,6 +3263,7 @@ function serviceRecordDetailHtml(historyId){
     <div class="field-row"><div class="field-label">Next service</div><div class="field-value">${r.nextServiceDate ? fmtDate(r.nextServiceDate) : '—'}</div></div>
     <div class="field-row"><div class="field-label">Notes</div><div class="field-value" style="white-space:pre-wrap;">${esc(r.notes) || 'Routine service.'}</div></div>
     ${checklistDetailHtml(r)}
+    ${recordPhotosHtml(r)}
     <div class="field-row"><div class="field-label">Logged by</div><div class="field-value">${esc(r.by)||'—'}</div></div>
     ${r.updatedBy ? `<div class="field-row"><div class="field-label">Edited</div><div class="field-value">By ${esc(r.updatedBy)} on ${fmtDateTime(r.updatedAt)}</div></div>` : ''}
     ${r.invoiced ? `<div class="field-row"><div class="field-label">Invoiced</div><div class="field-value">By ${esc(r.invoicedBy)||'—'} on ${fmtDate(r.invoicedAt)}</div></div>

@@ -40,7 +40,7 @@ from core import (EMAIL_RE, LOCAL_TZ, LONG_TEXT, MAX_ID, SHORT_TEXT, ApiError,  
 from ratelimit import SlidingWindow, client_ip, rate_limit_key
 
 # Semantic version shown in the page footer; bump it per CLAUDE.md and add a CHANGELOG.md entry.
-APP_VERSION = '0.10.0'
+APP_VERSION = '0.11.0'
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.environ.get('DB_PATH') or os.path.join(BASE_DIR, 'gen_db.sqlite3')
@@ -2057,6 +2057,17 @@ class Handler(BaseHTTPRequestHandler):
         stored answers with that one (`replayed: true`) and stores nothing. Accepted after invoicing too."""
         length = self._content_length()
         require(0 < length <= MAX_PHOTO_BYTES, 413, 'This photo is over the 20MB limit.')
+        self._body_read = False
+        try:
+            self._store_record_photo(conn, hist_id, user, length)
+        except ApiError:
+            # Read the photo before answering a refusal made before it was read: otherwise a phone still
+            # sending it sees a dropped connection (which it would retry forever) instead of the answer.
+            if not self._body_read:
+                _BodyReader(self.rfile, length).drain()
+            raise
+
+    def _store_record_photo(self, conn, hist_id, user, length):
         query = parse_qs(urlsplit(self.path).query)
         client_id = uuid_field({'clientId': (query.get('clientId') or [''])[0]}, 'clientId', 'Photo id')
         require(client_id, 400, 'Photo id is required.')
@@ -2072,6 +2083,7 @@ class Handler(BaseHTTPRequestHandler):
             require(client_id in expected, 400, "This photo isn't one the service record is waiting for.")
             p = expected[client_id]
             item = p.get('checklistItem')
+            self._body_read = True  # _store_upload reads it all, whatever happens
             try:
                 self._store_upload(conn, length, user, {
                     'generator_id': rec['generator_id'], 'service_record_id': hist_id, 'client_id': client_id,
@@ -2082,7 +2094,9 @@ class Handler(BaseHTTPRequestHandler):
                 existing = conn.execute('SELECT * FROM generator_attachments WHERE client_id=?', (client_id,)).fetchone()
                 require(existing, 500, 'Internal server error.')
         if existing:
-            _BodyReader(self.rfile, length).drain()
+            if not self._body_read:
+                _BodyReader(self.rfile, length).drain()
+                self._body_read = True
             require(existing['service_record_id'] == hist_id, 409, 'This photo id was already used for another record.')
             replayed = True
         att = conn.execute('SELECT * FROM generator_attachments WHERE client_id=?', (client_id,)).fetchone()

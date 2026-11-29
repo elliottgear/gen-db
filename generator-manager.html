@@ -239,6 +239,15 @@
   .ck-num .seg{flex:1 1 0;}
   .ck-note-btn{display:inline-block;margin-top:8px;font-size:13px;padding:4px 0;}
   .ck-note{margin-top:8px;}
+  .cust-list{list-style:none;margin:6px 0 0;padding:0;border:1px solid var(--line);border-radius:4px;background:#fff;}
+  .cust-list:empty{display:none;}
+  .cust-list li{padding:10px 12px;min-height:44px;border-bottom:1px solid #EDEDEA;cursor:pointer;overflow-wrap:anywhere;}
+  .cust-list li:last-child{border-bottom:none;}
+  .cust-list li.active{background:var(--warn-bg);}
+  .cust-list li.cust-none,.cust-list li.cust-more{cursor:default;color:var(--ink-soft);font-size:13px;}
+  .cust-chosen{display:flex;gap:10px;align-items:center;justify-content:space-between;border:1px solid var(--line);border-radius:4px;padding:8px 10px;background:var(--bg);}
+  .cust-chosen > div{min-width:0;overflow-wrap:anywhere;}
+  input[type=search].cust-search{width:100%;padding:9px 11px;border:1px solid var(--line);border-radius:2px;font-family:var(--font-body);font-size:16px;background:#fff;color:var(--ink);-webkit-appearance:none;appearance:none;}
   .ph-row{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;align-items:flex-start;}
   .ph-tile{position:relative;width:84px;border:1px solid var(--line);border-radius:4px;background:#fff;font-size:11.5px;overflow:hidden;}
   .ph-tile img,.ph-tile .ph-gone,.ph-tile .ph-wait{display:flex;align-items:center;justify-content:center;width:84px;height:84px;object-fit:cover;background:#EDEDEA;color:var(--ink-soft);text-align:center;padding:0;}
@@ -603,6 +612,22 @@ function fmtPhone(s){
 function can(permission){ return !!(state.currentUser && (state.currentUser.permissions || []).includes(permission)); }
 const ROLE_LABELS = {admin:'Admin', technician:'Technician'};
 function customerById(id){ return state.customers.find(c=>c.id===id); }
+// One customer search for the Customers page and the service form: name, email, phone as typed, street
+// address, and phone digits from 4 up (3 would be an area code: 207 or 603 matches almost everyone).
+function customerMatches(c, query){
+  const q = (query || '').trim().toLowerCase();
+  if(!q) return true;
+  const qDigits = digits(q);
+  return c.name.toLowerCase().includes(q) || (c.email||'').toLowerCase().includes(q) ||
+    (c.physicalAddress||'').toLowerCase().replace(/\s+/g, ' ').includes(q) ||
+    (qDigits.length >= 4 && digits(c.phone).includes(qDigits));
+}
+// Best first: a name with a word starting with the query ("jones" → Mike Jones), then A–Z.
+function rankCustomers(list, query){
+  const q = (query || '').trim().toLowerCase();
+  const first = c => q && c.name.toLowerCase().split(/[\s,.&'-]+/).some(w => w.startsWith(q)) ? 0 : 1;
+  return list.slice().sort((a, b) => first(a) - first(b) || a.name.localeCompare(b.name));
+}
 function generatorsByCustomer(id){ return state.generators.filter(g=>g.customerId===id); }
 function allServiceRecords(){
   const rows = [];
@@ -1110,7 +1135,7 @@ function srLabel(f){
   return [gen ? `${gen.make} ${gen.model} (S/N ${gen.serial})` : 'No unit chosen yet', cust ? cust.name : ''].filter(Boolean).join(' · ');
 }
 function srEntryFrom(f, status){
-  const {key, initial, entryExists, resumed, error, sending, savedAt, missing, storageFailed, ...form} = f;
+  const {key, initial, entryExists, resumed, error, sending, savedAt, missing, storageFailed, custQuery, custActive, ...form} = f;
   return {v:1, status, kind: f.kind, savedAt: new Date().toISOString(), label: srLabel(f), form};
 }
 function srFormFromEntry(key, e, error){
@@ -1250,21 +1275,113 @@ function srField(el){
   if(paperBefore !== srPaperAllowed(f) || checklistBefore !== srShowsChecklist(f)) srRefreshForm();
   srChanged();
 }
-function srPickCustomer(el){
-  const f = state.srForm;
-  f.customerId = parseInt(el.value) || null;
-  f.generatorId = null;
-  srRefreshForm(); srChanged();
+/* ---- choosing the customer: a search field, not a 500-name dropdown ---- */
+// The query lives in f.custQuery (not saved in the draft: only the chosen customerId is). Typing only
+// redraws the result list, so focus and the phone keyboard stay put.
+const SR_CUSTOMER_RESULTS = 8;
+function srCustomerPickerHtml(f){
+  const c = f.customerId ? customerById(f.customerId) : null;
+  if(c){
+    return `<div class="cust-chosen"><div><div class="name-cell">${esc(c.name)}</div>
+        <div class="sub-cell">${custLineHtml(c)}</div></div>
+      <button type="button" class="btn btn-ghost btn-sm" id="sr-customer-change" aria-label="Change customer" onclick="srChangeCustomer()">Change</button></div>`;
+  }
+  return `<input type="search" id="sr-customer" class="cust-search" role="combobox" aria-expanded="${f.custQuery ? 'true' : 'false'}"
+      aria-controls="sr-customer-list" aria-autocomplete="list" autocomplete="off" autocapitalize="words" enterkeyhint="search"
+      placeholder="Search by name, phone or address…" value="${esc(f.custQuery || '')}"
+      oninput="srCustomerSearch(this)" onkeydown="srCustomerKey(event)" onfocus="srCustomerFocus(this)">
+    <ul id="sr-customer-list" class="cust-list" role="listbox" aria-label="Matching customers">${srCustomerListHtml(f)}</ul>`;
+}
+// Address, then the phone (never broken across lines).
+function custLineHtml(c){
+  const addr = (c.physicalAddress||'').split('\n').map(x=>x.trim()).filter(Boolean).join(', ');
+  const phone = fmtPhone(c.phone);
+  return [addr ? esc(addr) : '', phone ? `<span style="white-space:nowrap;">${esc(phone)}</span>` : ''].filter(Boolean).join(' · ');
+}
+function srCustomerResults(f){
+  const q = (f.custQuery || '').trim();
+  if(!q) return {rows: [], total: 0};
+  const all = rankCustomers(state.customers.filter(c => customerMatches(c, q)), q);
+  return {rows: all.slice(0, SR_CUSTOMER_RESULTS), total: all.length};
+}
+function srCustomerListHtml(f){
+  const q = (f.custQuery || '').trim();
+  if(!q) return '';
+  const {rows, total} = srCustomerResults(f);
+  if(!rows.length) return `<li class="cust-none" role="option" aria-disabled="true">No customer matches “${esc(q)}”.</li>`;
+  const active = Math.min(f.custActive || 0, rows.length - 1);
+  return rows.map((c, i)=>{
+    const units = generatorsByCustomer(c.id).length;
+    return `<li role="option" id="sr-cust-${c.id}" class="cust-opt${i===active?' active':''}" aria-selected="${i===active}"
+        data-cust="${c.id}" onclick="srChooseCustomer(+this.dataset.cust)">
+      <div class="name-cell">${esc(c.name)}</div>
+      <div class="sub-cell">${custLineHtml(c)}${units ? '' : ' · no generator on file'}</div></li>`;
+  }).join('') + (total > rows.length ? `<li class="cust-more" role="option" aria-disabled="true">${total - rows.length} more. Keep typing to narrow it down.</li>` : '');
+}
+function srCustomerSearch(el){
+  const f = state.srForm; if(!f) return;
+  f.custQuery = el.value; f.custActive = 0;
+  srRedrawCustomerList();
+}
+function srRedrawCustomerList(){
+  const f = state.srForm, list = document.getElementById('sr-customer-list'), input = document.getElementById('sr-customer');
+  if(!f || !list) return;
+  list.innerHTML = srCustomerListHtml(f);
+  const active = list.querySelector('.cust-opt.active');
+  if(input){
+    input.setAttribute('aria-expanded', f.custQuery ? 'true' : 'false');
+    if(active) input.setAttribute('aria-activedescendant', active.id); else input.removeAttribute('aria-activedescendant');
+  }
+}
+function srCustomerKey(e){
+  const f = state.srForm; if(!f) return;
+  const {rows} = srCustomerResults(f);
+  if(e.key === 'ArrowDown' || e.key === 'ArrowUp'){
+    if(!rows.length) return;
+    e.preventDefault();
+    f.custActive = Math.max(0, Math.min(rows.length - 1, (f.custActive || 0) + (e.key === 'ArrowDown' ? 1 : -1)));
+    srRedrawCustomerList();
+  } else if(e.key === 'Enter'){
+    e.preventDefault();  // never submits the form from here
+    if(rows.length) srChooseCustomer(rows[Math.min(f.custActive || 0, rows.length - 1)].id);
+  }
+}
+// The iPhone keyboard covers the lower half of the screen: bring the field up to just under the
+// form's header so the results show above the keyboard.
+function srCustomerFocus(el){
+  setTimeout(()=>{
+    const modal = el.closest('.modal'), head = modal && modal.querySelector('.sr-head');
+    if(!modal) return;
+    const top = head ? head.getBoundingClientRect().bottom : modal.getBoundingClientRect().top;
+    modal.scrollBy({top: el.getBoundingClientRect().top - top - 8});
+  }, 250);
+}
+function srChooseCustomer(id){
+  const f = state.srForm; if(!f) return;
+  f.customerId = id; f.generatorId = null; f.custQuery = ''; f.custActive = 0;
+  const gens = generatorsByCustomer(id);
+  if(gens.length === 1) srSetGenerator(gens[0].id);  // one unit: nothing else to choose
+  srRefreshForm(gens.length > 1 ? 'sr-generator' : null);
+  srChanged();
+}
+function srChangeCustomer(){
+  const f = state.srForm; if(!f) return;
+  f.customerId = null; f.generatorId = null; f.custQuery = '';
+  srRefreshForm('sr-customer');
+  srChanged();
 }
 function srPickGenerator(el){
+  srSetGenerator(parseInt(el.value) || null);
+  srChanged();
+}
+function srSetGenerator(genId){
   const f = state.srForm;
-  f.generatorId = parseInt(el.value) || null;
+  f.generatorId = genId;
   // A new-record draft is kept per unit once one is chosen (unless that unit already has one).
   if(f.kind === 'new' && f.generatorId && f.key === srKeyNew(null)){
     const target = srKeyNew(f.generatorId);
     if(!store.get(target)){ const e = store.get(f.key); store.remove(f.key); f.key = target; if(e) store.set(target, e); }
   }
-  srChanged();
 }
 function ckValue(el){ const a = state.srForm.answers[el.dataset.ck]; a.value = el.value; srChanged(el.dataset.ck); }
 function ckChoice(el){
@@ -1344,10 +1461,7 @@ function serviceFormHtml(){
   const version = srVersion(f);
   const customerField = f.lockedCustomer
     ? `<input type="text" value="${esc(lockedCust ? lockedCust.name : 'Unknown customer')}" disabled style="background:var(--bg);">`
-    : `<select id="sr-customer" required onchange="srPickCustomer(this)">
-        <option value="">Select a customer…</option>
-        ${state.customers.map(c=>`<option value="${c.id}" ${c.id===f.customerId?'selected':''}>${esc(c.name)}</option>`).join('')}
-      </select>`;
+    : srCustomerPickerHtml(f);
   let generatorField;
   if(f.presetGen){
     generatorField = `<input type="text" value="${gen ? `${esc(gen.make)} ${esc(gen.model)} — S/N ${esc(gen.serial)}` : 'Unknown unit'}" disabled style="background:var(--bg);">`;
@@ -1357,6 +1471,7 @@ function serviceFormHtml(){
         <option value="">${!f.customerId ? 'Select a customer first…' : (gens.length===0 ? 'No generators for this customer' : 'Select a generator…')}</option>
         ${gens.map(g=>`<option value="${g.id}" ${g.id===f.generatorId?'selected':''}>${esc(g.make)} ${esc(g.model)} — S/N ${esc(g.serial)}</option>`).join('')}
       </select>`;
+    if(f.customerId && !gens.length) generatorField = `<div class="notice" id="sr-generator" tabindex="-1" style="margin:0;">No generator on file for this customer.</div>`;
   }
   const showChecklist = srShowsChecklist(f);
   let checklistHtml = '';
@@ -1379,7 +1494,7 @@ function serviceFormHtml(){
     </div>
     <form id="sr-form" onsubmit="srSubmit(event)" novalidate>
       <div id="sr-error">${f.error ? `<div class="field-error sr-error-box" role="alert">${esc(f.error)}</div>` : ''}</div>
-      <div class="form-group"><label>Customer <span class="required">*</span></label>${customerField}</div>
+      <div class="form-group" id="sr-customer-group"><label for="sr-customer">Customer <span class="required">*</span></label>${customerField}</div>
       <div class="form-group"><label>Generator <span class="required">*</span></label>${generatorField}</div>
       <div class="form-row">
         <div class="form-group">
@@ -1581,7 +1696,8 @@ function ckSegHtml(item, value, label, checked, type){
 
 /* ---- saving ---- */
 function srValidate(f){
-  if(f.kind === 'new' && !f.generatorId) return {message: 'Choose the generator.', focus: f.customerId ? 'sr-generator' : 'sr-customer'};
+  if(f.kind === 'new' && !f.customerId) return {message: 'Choose the customer.', focus: 'sr-customer'};
+  if(f.kind === 'new' && !f.generatorId) return {message: 'Choose the generator.', focus: 'sr-generator'};
   if(!f.fields.serviceDate) return {message: 'Service date is required.', focus: 'sr-serviceDate'};
   if(f.fields.serviceDate > today()) return {message: 'The service date can’t be in the future.', focus: 'sr-serviceDate'};
   const photoProblem = srPhotoProblem(f);
@@ -2323,12 +2439,7 @@ function renderListOnly(){
   if(container) container.innerHTML = customersPanelHtml();
 }
 function customersPanelHtml(){
-  const q = state.search.toLowerCase();
-  const qDigits = digits(q);
-  const rows = state.customers.filter(c =>
-    !q || c.name.toLowerCase().includes(q) || (c.email||'').toLowerCase().includes(q) || (c.phone||'').includes(q) ||
-    (qDigits.length >= 3 && digits(c.phone).includes(qDigits))
-  );
+  const rows = state.customers.filter(c => customerMatches(c, state.search));
   if(rows.length===0){
     return `<div class="panel"><div class="empty-state"><div class="big">No customers match your search</div>Try a different name, email, or phone number.</div></div>`;
   }

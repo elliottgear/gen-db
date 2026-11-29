@@ -349,11 +349,12 @@ MODAL_WIDTH_JS = """() => {
 
 @pytest.mark.parametrize('open_js', [
     'openServiceForm({presetGenId: GEN})',
+    "openServiceForm(); document.getElementById('sr-customer').value = 'a'; srCustomerSearch(document.getElementById('sr-customer'))",
     "openModal({type: 'generator', editId: GEN})",
     "openModal({type: 'customer', editId: CUST})",
     "openModal({type: 'generator-detail', genId: GEN})",
     "openModal({type: 'service-record-detail', historyId: REC})",
-], ids=['service-form', 'generator-form', 'customer-form', 'generator-detail', 'record-detail'])
+], ids=['service-form', 'service-form-search', 'generator-form', 'customer-form', 'generator-detail', 'record-detail'])
 def test_sheets_never_slide_sideways(page, signed_in, base, tech, gen, open_js):
     """A sheet wider than the phone pans left and right under the thumb (seen on an iPhone: date inputs
     were wider than their column). Nothing may stick out, and the sheet can't scroll sideways anyway."""
@@ -366,3 +367,129 @@ def test_sheets_never_slide_sideways(page, signed_in, base, tech, gen, open_js):
     r = page.evaluate(MODAL_WIDTH_JS)
     assert r['scroll'] <= r['client'] and r['bad'] == [], r
     assert r['overflowX'] in ('hidden', 'clip'), r
+
+
+# ------------------------------------------- choosing the customer by search --
+
+def search_customer(page, text):
+    page.fill('#sr-customer', text)
+    return page.locator('#sr-customer-list')
+
+
+@pytest.fixture
+def customers(make_customer, make_generator):
+    """Mike Jones (1 unit), Anna Smithjones (2 units, sorts first A–Z), Pat Nobody (no unit)."""
+    jones = make_customer(name='Mike Jones', phone='(207) 555-8314', physicalAddress='12 Harbor Rd\nSaco, ME 04072')
+    anna = make_customer(name='Anna Smithjones', phone='207-555-9876', physicalAddress='4 Elm St\nBiddeford, ME 04005')
+    nobody = make_customer(name='Pat Nobody', phone='603 555 1111')
+    unit = make_generator(customer_id=jones['id'])
+    make_generator(customer_id=anna['id']); make_generator(customer_id=anna['id'])
+    return {'jones': jones, 'anna': anna, 'nobody': nobody, 'unit': unit}
+
+
+def open_unpreset_form(page):
+    page.evaluate('openServiceForm()')
+    settle(page)
+
+
+def test_the_customer_is_found_by_search_not_a_dropdown(page, signed_in, base, customers, db):
+    open_app(page, base)
+    open_unpreset_form(page)
+    assert page.locator('select#sr-customer').count() == 0
+    results = search_customer(page, 'jones')
+    # Mike Jones first: a word in his name starts with "jones"; Anna Smithjones only contains it.
+    expect(results.locator('.cust-opt').first).to_contain_text('Mike Jones')
+    expect(results.locator('.cust-opt').nth(1)).to_contain_text('Anna Smithjones')
+    expect(search_customer(page, '207').locator('.cust-opt')).to_have_count(0)  # an area code alone finds no one
+    expect(search_customer(page, '555-8314').locator('.cust-opt')).to_have_text(re.compile('Mike Jones'))
+    expect(search_customer(page, '5558314').locator('.cust-opt')).to_have_count(1)
+    expect(search_customer(page, 'harbor rd').locator('.cust-opt')).to_have_text(re.compile('Mike Jones'))
+    expect(search_customer(page, 'zzzz')).to_contain_text('No customer matches')
+    # One unit: choosing the customer chooses it too, and the visit saves on that unit.
+    search_customer(page, 'mike').locator('.cust-opt').first.click()
+    expect(page.locator('.cust-chosen')).to_contain_text('Mike Jones')
+    assert page.evaluate('state.srForm.generatorId') == customers['unit']['id']
+    fill_checklist(page)
+    save(page)
+    toast(page, 'Service record added')
+    assert db.execute("SELECT generator_id FROM generator_history WHERE event='Serviced'").fetchone()[0] == customers['unit']['id']
+
+
+def test_keyboard_picks_the_highlighted_customer(page, signed_in, base, customers):
+    open_app(page, base)
+    open_unpreset_form(page)
+    search_customer(page, 'jones')
+    page.keyboard.press('ArrowDown')
+    page.keyboard.press('Enter')
+    expect(page.locator('.cust-chosen')).to_contain_text('Anna Smithjones')
+    assert page.evaluate('state.srForm && state.srForm.customerId') == customers['anna']['id']  # Enter didn't submit
+
+
+def test_a_customer_with_several_units_asks_which_one(page, signed_in, base, customers):
+    open_app(page, base)
+    open_unpreset_form(page)
+    search_customer(page, 'anna').locator('.cust-opt').first.click()
+    expect(page.locator('select#sr-generator option')).to_have_count(3)  # prompt + 2 units
+    assert page.evaluate('state.srForm.generatorId') is None
+    page.get_by_role('button', name='Change customer').click()
+    expect(page.locator('#sr-customer')).to_be_focused()
+    assert page.evaluate('state.srForm.customerId') is None
+
+
+def test_a_customer_with_no_generator_cant_be_saved(page, signed_in, base, customers, db):
+    open_app(page, base)
+    open_unpreset_form(page)
+    search_customer(page, 'pat').locator('.cust-opt').first.click()
+    expect(page.locator('#sr-generator')).to_have_text('No generator on file for this customer.')
+    fill_checklist(page)
+    save(page)
+    expect(page.locator('#sr-error')).to_contain_text('Choose the generator.')
+    assert visits(db) == 0
+
+
+def test_save_without_a_customer_says_so(page, signed_in, base, customers):
+    open_app(page, base)
+    open_unpreset_form(page)
+    save(page)
+    expect(page.locator('#sr-error')).to_contain_text('Choose the customer.')
+    expect(page.locator('#sr-customer')).to_be_focused()
+
+
+def test_the_chosen_customer_survives_a_reload(page, signed_in, base, customers):
+    open_app(page, base)
+    open_unpreset_form(page)
+    search_customer(page, 'anna').locator('.cust-opt').first.click()
+    page.fill('#sr-notes', 'started at the door')
+    page.evaluate('srPersist()')
+    reload(page)
+    open_unpreset_form(page)
+    choose(page, 'Resume draft')
+    expect(page.locator('.cust-chosen')).to_contain_text('Anna Smithjones')
+    assert 'custQuery' not in page.evaluate("JSON.stringify(store.get(srKeyNew(null)).form)")
+
+
+def test_customer_names_are_shown_as_text(page, signed_in, base, make_customer, native_dialogs):
+    make_customer(name='<img src=x onerror=alert(1)> Evil Co', physicalAddress='<b>1 Bold St</b>')
+    open_app(page, base)
+    open_unpreset_form(page)
+    results = search_customer(page, 'evil')
+    expect(results.locator('.cust-opt')).to_contain_text('<img src=x onerror=alert(1)> Evil Co')
+    assert results.locator('img, b').count() == 0
+    results.locator('.cust-opt').first.click()
+    expect(page.locator('.cust-chosen')).to_contain_text('<b>1 Bold St</b>')
+    assert page.locator('.cust-chosen img, .cust-chosen b').count() == 0 and native_dialogs == []
+
+
+def test_customer_search_works_offline(page, switchable, db, make_customer, make_generator, tech):
+    jones = make_customer(name='Mike Jones', phone='(207) 555-8314')
+    unit = make_generator(customer_id=jones['id'])
+    load_with_worker(page, switchable.base)
+    switchable.stop()  # no signal
+    reload(page)
+    expect(page.locator('#outbox-slot')).to_contain_text('Offline: showing data from')
+    open_unpreset_form(page)
+    expect(search_customer(page, 'jones').locator('.cust-opt').first).to_contain_text('Mike Jones')
+    expect(search_customer(page, '8314').locator('.cust-opt')).to_have_text(re.compile('Mike Jones'))
+    search_customer(page, '8314').locator('.cust-opt').first.click()
+    expect(page.locator('.cust-chosen')).to_contain_text('Mike Jones')
+    assert page.evaluate('state.srForm.generatorId') == unit['id']

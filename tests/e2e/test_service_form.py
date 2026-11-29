@@ -74,8 +74,8 @@ def toast(page, text):
 
 
 @pytest.fixture
-def gen(make_generator):
-    return make_generator()
+def gen(make_complete_generator):
+    return make_complete_generator()
 
 
 # --------------------------------------------------------------- drafts --
@@ -377,13 +377,13 @@ def search_customer(page, text):
 
 
 @pytest.fixture
-def customers(make_customer, make_generator):
+def customers(make_customer, make_complete_generator):
     """Mike Jones (1 unit), Anna Smithjones (2 units, sorts first A–Z), Pat Nobody (no unit)."""
     jones = make_customer(name='Mike Jones', phone='(207) 555-8314', physicalAddress='12 Harbor Rd\nSaco, ME 04072')
     anna = make_customer(name='Anna Smithjones', phone='207-555-9876', physicalAddress='4 Elm St\nBiddeford, ME 04005')
     nobody = make_customer(name='Pat Nobody', phone='603 555 1111')
-    unit = make_generator(customer_id=jones['id'])
-    make_generator(customer_id=anna['id']); make_generator(customer_id=anna['id'])
+    unit = make_complete_generator(customer_id=jones['id'])
+    make_complete_generator(customer_id=anna['id']); make_complete_generator(customer_id=anna['id'])
     return {'jones': jones, 'anna': anna, 'nobody': nobody, 'unit': unit}
 
 
@@ -480,9 +480,9 @@ def test_customer_names_are_shown_as_text(page, signed_in, base, make_customer, 
     assert page.locator('.cust-chosen img, .cust-chosen b').count() == 0 and native_dialogs == []
 
 
-def test_customer_search_works_offline(page, switchable, db, make_customer, make_generator, tech):
+def test_customer_search_works_offline(page, switchable, db, make_customer, make_complete_generator, tech):
     jones = make_customer(name='Mike Jones', phone='(207) 555-8314')
-    unit = make_generator(customer_id=jones['id'])
+    unit = make_complete_generator(customer_id=jones['id'])
     load_with_worker(page, switchable.base)
     switchable.stop()  # no signal
     reload(page)

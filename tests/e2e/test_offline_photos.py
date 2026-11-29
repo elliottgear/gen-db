@@ -18,8 +18,8 @@ PHOTO_INPUT = '#ck-oil_leaks-photos input[capture]'
 
 
 @pytest.fixture
-def gen(make_generator):
-    return make_generator()
+def gen(make_complete_generator):
+    return make_complete_generator()
 
 
 @pytest.fixture
@@ -34,7 +34,8 @@ def photo(tmp_path):
 
 
 def attachments(db):
-    return db.execute('SELECT * FROM generator_attachments ORDER BY id').fetchall()
+    """Photos taken at a visit (the unit's own slot photos from the fixture don't count)."""
+    return db.execute('SELECT * FROM generator_attachments WHERE service_record_id IS NOT NULL ORDER BY id').fetchall()
 
 
 def phone_photos(page):

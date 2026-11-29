@@ -22,7 +22,7 @@ See `README.md` for architecture, API, and deployment, and `todo.md` for open is
   `core.py`, which must never import `server`. Feature modules import from `core`, not `server`:
   `appointment_requests.py` (the request portal), `ratelimit.py`, `matching.py`, `turnstile.py`,
   `notifications.py`, `checklist.py` (service checklist and flags), `photos.py` (cleans every stored
-  photo). `server.py` re-exports the `core` names.
+  photo), `unit_info.py` (what a unit is missing; applying what a visit filled in). `server.py` re-exports the `core` names.
 - The service checklist definition is immutable: change it by adding a `checklist_versions` row (in a
   migration), never by editing one. Service record saves go through the outbox in the page
   (`sendEntry()`); keep `clientId` on every save so retries stay idempotent.

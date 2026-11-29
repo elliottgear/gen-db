@@ -239,6 +239,51 @@
   .ck-num .seg{flex:1 1 0;}
   .ck-note-btn{display:inline-block;margin-top:8px;font-size:13px;padding:4px 0;}
   .ck-note{margin-top:8px;}
+  .complete-line{margin-top:12px;font-size:13px;font-weight:600;color:var(--success);}
+  .unit-facts{display:grid;grid-template-columns:1fr 1fr;gap:6px 14px;font-size:13px;}
+  .nts-form{margin-top:8px;font-size:13px;}
+  .nts-form summary{cursor:pointer;color:var(--accent-dark);}
+  .slot-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;}
+  .slot-tile{border:1px solid var(--line);border-radius:4px;padding:8px;font-size:12.5px;min-width:0;}
+  .slot-tile.needed{border-color:var(--gold);background:var(--warn-bg);}
+  .slot-label{font-weight:600;margin-bottom:6px;overflow-wrap:anywhere;}
+  .slot-tile img{display:block;width:100%;height:110px;object-fit:cover;border-radius:2px;background:#EDEDEA;}
+  .slot-empty{height:110px;display:flex;align-items:center;justify-content:center;text-align:center;color:var(--ink-soft);background:#F4F4F1;border-radius:2px;padding:6px;}
+  .slot-meta{margin-top:4px;color:var(--ink-soft);}
+  .slot-up{display:inline-block;margin-top:6px;}
+  .slot-up input{position:absolute;opacity:0;width:1px;height:1px;}
+  .slot-assign{margin-top:4px;max-width:100%;font-size:12.5px;padding:4px 6px;}
+  .pin-map{position:relative;height:300px;margin-top:6px;border:1px solid var(--line);isolation:isolate;}
+  .pin-map .gen-map-canvas{position:absolute;inset:0;height:100%;}
+  .pin-cross{position:absolute;left:50%;top:50%;width:34px;height:34px;margin:-17px 0 0 -17px;pointer-events:none;z-index:500;
+    background:linear-gradient(#E8462E,#E8462E) center/2px 100% no-repeat,linear-gradient(#E8462E,#E8462E) center/100% 2px no-repeat;
+    border:2px solid #fff;border-radius:50%;box-shadow:0 0 0 1px rgba(0,0,0,.5);}
+  .chip-row{display:flex;gap:8px;align-items:center;margin:0 0 10px;}
+  .chip-row select{flex:1 1 auto;max-width:360px;min-width:0;}
+  .typing-form{display:flex;flex-wrap:wrap;gap:10px;flex:1 1 100%;}
+  .typing-photos{display:flex;gap:6px;flex-wrap:wrap;}
+  .typing-photos img{width:150px;height:110px;object-fit:cover;border:1px solid var(--line);border-radius:2px;display:block;}
+  .typing-fields{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;flex:1 1 220px;}
+  .typing-field{display:flex;flex-direction:column;font-size:12px;font-weight:600;color:var(--ink-soft);flex:1 1 120px;min-width:0;margin:0;}
+  .typing-field input,.typing-field select{margin-top:3px;}
+  .unit-sec{border:1px solid var(--gold);background:#FFFCF3;border-radius:4px;padding:10px 12px;margin:0 0 14px;scroll-margin:130px;}
+  .unit-sec h3{font-family:var(--font-body);font-size:14px;margin:0;}
+  .sr-unit-count{font-size:13px;font-weight:700;color:var(--accent-dark);margin:2px 0 6px;}
+  .unit-item{padding:10px 0;border-top:1px solid #EDEDEA;scroll-margin:130px;}
+  .unit-item.missing{background:var(--danger-bg);margin:0 -12px;padding:10px 12px;}
+  .unit-more{margin:0 0 14px;border:1px solid var(--line);border-radius:4px;padding:8px 12px;}
+  .unit-more summary{cursor:pointer;font-weight:600;font-size:13.5px;min-height:32px;display:flex;align-items:center;}
+  .excuse-box{margin-top:8px;}
+  .excuse-box .seg span{font-size:13px;}
+  .excuse-box .seg-group{flex-wrap:wrap;}
+  .excuse-box .seg{flex:1 1 45%;}
+  .pin-wait{font-size:13px;font-weight:600;color:var(--accent-dark);margin:4px 0;}
+  .sr-blocked{flex:1 1 100%;font-size:13px;font-weight:700;color:var(--accent-dark);text-align:right;}
+  .sr-blocked:empty{display:none;}
+  #sr-save[aria-disabled="true"]{opacity:.55;}
+  .modal-actions{flex-wrap:wrap;}
+  .missing-line{font-size:12.5px;color:var(--accent-dark);font-weight:600;margin-top:3px;overflow-wrap:anywhere;}
+  .dispute{font-size:12.5px;background:var(--warn-bg);padding:6px 8px;margin-top:4px;border-left:3px solid var(--gold);}
   .cust-list{list-style:none;margin:6px 0 0;padding:0;border:1px solid var(--line);border-radius:4px;background:#fff;}
   .cust-list:empty{display:none;}
   .cust-list li{padding:10px 12px;min-height:44px;border-bottom:1px solid #EDEDEA;cursor:pointer;overflow-wrap:anywhere;}
@@ -612,6 +657,46 @@ function fmtPhone(s){
 function can(permission){ return !!(state.currentUser && (state.currentUser.permissions || []).includes(permission)); }
 const ROLE_LABELS = {admin:'Admin', technician:'Technician'};
 function customerById(id){ return state.customers.find(c=>c.id===id); }
+// Imported units may have no model or serial yet (v0.12.0): never print "S/N " with nothing after it.
+function modelText(g){ return g.model || 'Model unknown'; }
+function serialText(g){ return g.serial ? `S/N ${g.serial}` : 'No serial on file'; }
+function unitLabel(g){ return `${g.make} ${g.model || '(model unknown)'} — ${serialText(g)}`; }
+
+/* ---- what a unit is missing (v0.12.0); the server works it out (g.missing), the page shows it ---- */
+const UNIT_FIELDS = [['model','Model'],['serial','Serial'],['kw','kW'],['fuelType','Fuel type'],
+                     ['atsMake','Transfer switch make'],['atsModel','Transfer switch model'],['atsAmps','Transfer switch amps']];
+const UNIT_FIELD_LABELS = Object.fromEntries(UNIT_FIELDS);
+const ATS_FIELDS = ['atsMake','atsModel','atsAmps'];
+// [slot, label, required, size]: size picks the phone's resize (plates and labels need more pixels).
+const SLOTS = [['gen_overview','Generator overview',true,'overview'], ['gen_nameplate','Generator nameplate',true,'detail'],
+               ['ats_overview','Transfer switch overview',true,'overview'], ['ats_nameplate','Transfer switch nameplate',true,'detail'],
+               ['controller','Controller screen',false,'detail'], ['battery','Battery label',false,'detail'],
+               ['fuel','Fuel supply (gas meter / LP tank)',false,'overview'], ['access','How to get there',false,'overview']];
+const SLOT_LABELS = Object.fromEntries(SLOTS.map(s=>[s[0], s[1]]));
+const ATS_SLOTS = ['ats_overview','ats_nameplate'];
+const NAMEPLATE_COVERS = {gen_nameplate: ['model','serial','kw'], ats_nameplate: ['atsMake','atsModel','atsAmps']};
+const EXCUSE_REASONS = [['no_access','No access'],['locked','Locked'],['unreadable','Plate unreadable'],['other','Other']];
+const FUEL_LABELS = {natural_gas: 'Natural gas', lp: 'LP'};
+function missingText(m){
+  const label = m.kind === 'slot' ? m.label.replace(/ photo$/, '') + ' photo' : m.label;
+  const what = label.charAt(0).toLowerCase() + label.slice(1);
+  if(m.state === 'on_photo') return `${what} (on photo, needs typing)`;
+  if(m.state === 'excused') return `${what} (couldn’t: ${(m.reason || '').toLowerCase()})`;
+  if(m.state === 'disputed') return `${what} (tech entered ${m.proposed}: check)`;
+  return what;
+}
+function missingLineHtml(g){
+  if(!g.missing || !g.missing.length) return '';
+  return `<div class="missing-line">Missing: ${esc(g.missing.map(missingText).join(', '))}</div>`;
+}
+function unitFieldText(g, key){
+  const v = g[key];
+  if(v === null || v === undefined || v === '') return '—';
+  if(key === 'fuelType') return FUEL_LABELS[v] || v;
+  if(key === 'kw') return `${v} kW`;
+  if(key === 'atsAmps') return `${v} A`;
+  return String(v);
+}
 // One customer search for the Customers page and the service form: name, email, phone as typed, street
 // address, and phone digits from 4 up (3 would be an area code: 207 or 603 matches almost everyone).
 function customerMatches(c, query){
@@ -754,6 +839,38 @@ function deleteCustomer(id){
 }
 
 /* ============ GENERATOR CRUD ============ */
+// A typed number for a unit field: null when blank; an error message when it isn't a valid one.
+function unitNumber(text, key){
+  const s = String(text == null ? '' : text).trim().replace(',', '.');
+  if(!s) return {value: null};
+  const n = /^\d+(\.\d+)?$/.test(s) ? Number(s) : NaN;
+  if(key === 'kw'){
+    if(!isFinite(n) || n < 1 || n > 2000) return {error: 'kW must be a number from 1 to 2000.'};
+    if(Math.round(n * 10) / 10 !== n) return {error: 'kW takes one decimal place at most (e.g. 7.5).'};
+  } else {
+    if(!Number.isInteger(n) || n < 30 || n > 4000) return {error: 'Amps must be a whole number from 30 to 4000.'};
+  }
+  return {value: n};
+}
+// The office decides a value a tech typed at a visit that clashed with what was on file.
+function genFormDisputeHtml(g, key){
+  const st = g && g.fieldStatus && g.fieldStatus[key];
+  if(!st || st.status !== 'disputed') return '';
+  return `<div class="dispute" data-dispute="${esc(key)}">At a visit, ${esc(st.by || 'the tech')} entered <b>${esc(key === 'fuelType' ? (FUEL_LABELS[st.proposed] || st.proposed) : st.proposed)}</b>.
+    <button type="button" class="link-btn" data-key="${esc(key)}" data-value="${esc(st.proposed)}" onclick="genFormUseProposed(this)">Use it</button> ·
+    <button type="button" class="link-btn" data-key="${esc(key)}" onclick="genFormKeepCurrent(this)">Keep what’s here</button></div>`;
+}
+function genFormUseProposed(btn){
+  const form = btn.closest('form'), el = form.elements[btn.dataset.key];
+  if(el) el.value = btn.dataset.value;
+  genFormResolved(btn, 'Using the tech’s value. Save to keep it.');
+}
+function genFormKeepCurrent(btn){ genFormResolved(btn, 'Keeping the value above. Save to confirm.'); }
+function genFormResolved(btn, text){
+  const box = btn.closest('.dispute');
+  box.dataset.resolved = '1';
+  box.textContent = text;
+}
 function saveGeneratorForm(e, editId, presetCustomerId){
   e.preventDefault();
   const f = e.target;
@@ -761,9 +878,16 @@ function saveGeneratorForm(e, editId, presetCustomerId){
   const model = f.model.value.trim();
   const serial = f.serial.value.trim();
   const customerId = presetCustomerId || parseInt(f.customerId.value);
-  if(!make || !model || !serial || !customerId) return;
+  if(!make || !customerId) return;
+  const kw = unitNumber(f.kw.value, 'kw'), amps = f.atsAmps ? unitNumber(f.atsAmps.value, 'atsAmps') : {value: null};
+  if(kw.error || amps.error){ showToast(kw.error || amps.error); (kw.error ? f.kw : f.atsAmps).focus(); return; }
+  const g = editId ? state.generators.find(x=>x.id===editId) : null;
   const data = {
-    make, model, serial,
+    make, model, serial, kw: kw.value, fuelType: f.fuelType.value,
+    atsMake: f.atsMake ? f.atsMake.value.trim() : (g ? g.atsMake : ''),
+    atsModel: f.atsModel ? f.atsModel.value.trim() : (g ? g.atsModel : ''),
+    atsAmps: f.atsAmps ? amps.value : (g ? g.atsAmps : null),
+    resolveDisputes: [...f.querySelectorAll('.dispute[data-resolved]')].map(d=>d.dataset.dispute),
     customerId,
     physicalAddress: f.physicalAddress.value.trim(),
     installDate: f.installDate.value,
@@ -1119,7 +1243,7 @@ function srSnapshot(f){
   const answers = {};
   Object.keys(f.answers).forEach(k => { const a = f.answers[k]; answers[k] = [a.value, a.na, a.note]; });
   return JSON.stringify({g: f.generatorId, c: f.customerId, fields: f.fields, answers,
-                         p: (f.photos || []).map(p=>p.clientId + ':' + p.state)});
+                         p: (f.photos || []).map(p=>p.clientId + ':' + p.state), u: f.unit || null});
 }
 function srDirty(){ const f = state.srForm; return !!f && srSnapshot(f) !== f.initial; }
 function srVersion(f){ return f.checklistVersion ? checklistVersion(f.checklistVersion) : null; }
@@ -1132,14 +1256,15 @@ function srItem(key){ const v = srVersion(state.srForm); return v ? v.items.find
 function srLabel(f){
   const gen = f.generatorId ? state.generators.find(g=>g.id===f.generatorId) : null;
   const cust = f.customerId ? customerById(f.customerId) : (gen ? customerById(gen.customerId) : null);
-  return [gen ? `${gen.make} ${gen.model} (S/N ${gen.serial})` : 'No unit chosen yet', cust ? cust.name : ''].filter(Boolean).join(' · ');
+  return [gen ? unitLabel(gen) : 'No unit chosen yet', cust ? cust.name : ''].filter(Boolean).join(' · ');
 }
 function srEntryFrom(f, status){
-  const {key, initial, entryExists, resumed, error, sending, savedAt, missing, storageFailed, custQuery, custActive, ...form} = f;
+  const {key, initial, entryExists, resumed, error, sending, savedAt, missing, storageFailed, custQuery, custActive, pinWait, ...form} = f;
   return {v:1, status, kind: f.kind, savedAt: new Date().toISOString(), label: srLabel(f), form};
 }
 function srFormFromEntry(key, e, error){
   const f = {...e.form, key, error: error || null, entryExists: true, resumed: true, savedAt: e.savedAt};
+  if(f.kind === 'new' && (!f.unit || !f.gaps)) srResetUnit(f);  // a draft from before v0.12.0
   f.initial = srSnapshot(f);
   return f;
 }
@@ -1154,6 +1279,7 @@ function srShow(f){
 }
 // Leaving the form by any route (saved, discarded, signed out): keep what's there, stop the timers.
 function srRelease(){
+  srPinStop();
   if(state.srForm) srPersist();
   clearTimeout(srTimer); clearInterval(srInterval);
   state.srForm = null;
@@ -1188,6 +1314,7 @@ function openServiceForm(opts){
              checklistVersion: version ? version.id : null, hasChecklist: !!version,
              fields: {serviceDate: today(), nextServiceDate: oneYearFromToday(), notes: '', noChecklist: false},
              answers: blankAnswers(version), photos: [], entryExists: false};
+  srResetUnit(f);
   f.initial = srSnapshot(f);
   srShow(f);
 }
@@ -1273,6 +1400,7 @@ function srField(el){
   const paperBefore = srPaperAllowed(f), checklistBefore = srShowsChecklist(f);
   f.fields[el.dataset.sr] = el.type === 'checkbox' ? el.checked : el.value;
   if(paperBefore !== srPaperAllowed(f) || checklistBefore !== srShowsChecklist(f)) srRefreshForm();
+  else if(el.dataset.sr === 'noChecklist') srRefreshUnit();
   srChanged();
 }
 /* ---- choosing the customer: a search field, not a 500-name dropdown ---- */
@@ -1372,11 +1500,13 @@ function srChangeCustomer(){
 }
 function srPickGenerator(el){
   srSetGenerator(parseInt(el.value) || null);
+  srRefreshForm('sr-generator');
   srChanged();
 }
 function srSetGenerator(genId){
   const f = state.srForm;
   f.generatorId = genId;
+  srResetUnit(f);
   // A new-record draft is kept per unit once one is chosen (unless that unit already has one).
   if(f.kind === 'new' && f.generatorId && f.key === srKeyNew(null)){
     const target = srKeyNew(f.generatorId);
@@ -1413,6 +1543,7 @@ function srChanged(key){
   }
   const progress = document.getElementById('sr-progress');
   if(progress) progress.textContent = srProgressText(f);
+  srUpdateBlocked();
   clearTimeout(srTimer);
   srTimer = setTimeout(srPersist, 300);
 }
@@ -1464,12 +1595,12 @@ function serviceFormHtml(){
     : srCustomerPickerHtml(f);
   let generatorField;
   if(f.presetGen){
-    generatorField = `<input type="text" value="${gen ? `${esc(gen.make)} ${esc(gen.model)} — S/N ${esc(gen.serial)}` : 'Unknown unit'}" disabled style="background:var(--bg);">`;
+    generatorField = `<input type="text" value="${gen ? esc(unitLabel(gen)) : 'Unknown unit'}" disabled style="background:var(--bg);">`;
   } else {
     const gens = f.customerId ? generatorsByCustomer(f.customerId) : [];
     generatorField = `<select id="sr-generator" required ${gens.length===0?'disabled':''} onchange="srPickGenerator(this)">
         <option value="">${!f.customerId ? 'Select a customer first…' : (gens.length===0 ? 'No generators for this customer' : 'Select a generator…')}</option>
-        ${gens.map(g=>`<option value="${g.id}" ${g.id===f.generatorId?'selected':''}>${esc(g.make)} ${esc(g.model)} — S/N ${esc(g.serial)}</option>`).join('')}
+        ${gens.map(g=>`<option value="${g.id}" ${g.id===f.generatorId?'selected':''}>${esc(unitLabel(g))}</option>`).join('')}
       </select>`;
     if(f.customerId && !gens.length) generatorField = `<div class="notice" id="sr-generator" tabindex="-1" style="margin:0;">No generator on file for this customer.</div>`;
   }
@@ -1496,6 +1627,7 @@ function serviceFormHtml(){
       <div id="sr-error">${f.error ? `<div class="field-error sr-error-box" role="alert">${esc(f.error)}</div>` : ''}</div>
       <div class="form-group" id="sr-customer-group"><label for="sr-customer">Customer <span class="required">*</span></label>${customerField}</div>
       <div class="form-group"><label>Generator <span class="required">*</span></label>${generatorField}</div>
+      <div id="sr-unit">${srUnitHtml(f)}</div>
       <div class="form-row">
         <div class="form-group">
           <label>Service date <span class="required">*</span></label>
@@ -1517,8 +1649,9 @@ function serviceFormHtml(){
       </div>
       ${checklistHtml}
       <div class="modal-actions">
+        <div id="sr-blocked" class="sr-blocked" role="status">${esc(srUnitCountText(f))}</div>
         <button type="button" class="btn btn-secondary" onclick="srCancel()">Cancel</button>
-        <button type="submit" class="btn btn-primary" data-busy-label="Saving…">${f.kind === 'edit' ? 'Save changes' : 'Save service record'}</button>
+        <button type="submit" id="sr-save" class="btn btn-primary" data-busy-label="Saving…" aria-disabled="${srUnitCountText(f) ? 'true' : 'false'}">${f.kind === 'edit' ? 'Save changes' : 'Save service record'}</button>
       </div>
     </form>
   </div>`;
@@ -1559,6 +1692,314 @@ function ckItemHtml(item, a){
       : `<button type="button" class="link-btn ck-note-btn" data-ck="${esc(item.key)}" onclick="ckOpenNote(this)">+ Note</button>`}
   </div>`;
 }
+/* ---- missing info for this unit (v0.12.0, new records only) ---- */
+// f.gaps: what the unit was missing when it was chosen (from the server's g.missing, so it works offline):
+// fields and required photo slots that are missing or were excused last time. "On photo" fields are
+// already handled (the office types them) and disputed ones are the office's to decide, so neither is
+// asked. f.unit holds the answers: typed values, "couldn't" excuses, no transfer switch, the pin.
+function srResetUnit(f){
+  const g = f.generatorId ? state.generators.find(x=>x.id===f.generatorId) : null;
+  f.gaps = g && g.missing ? g.missing.filter(m=>m.state === 'missing' || m.state === 'excused')
+                                     .map(m=>({item: m.item, kind: m.kind, label: m.label, was: m.state === 'excused' ? m.reason : ''})) : [];
+  f.unit = {fields: {}, excuses: {}, open: {}, noAts: null, pin: null};
+  f.photos = (f.photos || []).filter(p=>{ if(p.slot){ discardPhotos([p.clientId]); return false; } return true; });
+}
+function srUnitApplies(f){
+  return f.kind === 'new' && !!f.generatorId && !(f.fields.noChecklist && srPaperAllowed(f));
+}
+function srSlotPhoto(f, slot){ return (f.photos || []).find(p=>p.slot === slot); }
+function srAtsOff(f, item){ return !!(f.unit && f.unit.noAts && (ATS_FIELDS.includes(item) || ATS_SLOTS.includes(item))); }
+// A blank field a nameplate photo taken at this visit stands in for (the office types it).
+function srOnPhoto(f, key){
+  const plate = Object.keys(NAMEPLATE_COVERS).find(s=>NAMEPLATE_COVERS[s].includes(key));
+  const p = plate && srSlotPhoto(f, plate);
+  return !!(p && p.state === 'saved');
+}
+function srFieldValue(f, key){
+  const raw = (f.unit.fields[key] || '').toString().trim();
+  if(!raw) return {value: null};
+  if(key === 'kw' || key === 'atsAmps') return unitNumber(raw, key);
+  return {value: raw};
+}
+function srExcuseDone(ex){ return !!(ex && ex.reason && (ex.reason !== 'other' || (ex.note || '').trim())); }
+function srGapHandled(f, gap){
+  if(srAtsOff(f, gap.item)) return true;
+  if(srExcuseDone(f.unit.excuses[gap.item])) return true;
+  if(gap.kind === 'slot'){ const p = srSlotPhoto(f, gap.item); return !!(p && p.state === 'saved'); }
+  const v = srFieldValue(f, gap.item);
+  return (v.value !== null && !v.error) || srOnPhoto(f, gap.item);
+}
+function srUnitCounts(f){
+  const out = {photos: 0, photosNeeded: 0, fields: 0, fieldsNeeded: 0, first: null};
+  if(!srUnitApplies(f)) return out;
+  f.gaps.forEach(gap=>{
+    if(srAtsOff(f, gap.item)) return;
+    const done = srGapHandled(f, gap);
+    if(gap.kind === 'slot'){ out.photos++; if(!done) out.photosNeeded++; }
+    else { out.fields++; if(!done) out.fieldsNeeded++; }
+    if(!done && !out.first) out.first = gap;
+  });
+  return out;
+}
+function srUnitCountText(f){
+  if(!f) return '';
+  const c = srUnitCounts(f), parts = [];
+  if(c.photosNeeded) parts.push(`${c.photosNeeded} of ${c.photos} photo${c.photos===1?'':'s'} still needed`);
+  if(c.fieldsNeeded) parts.push(`${c.fieldsNeeded} of ${c.fields} detail${c.fields===1?'':'s'} still needed`);
+  return parts.join(' · ');
+}
+function srUpdateBlocked(){
+  const f = state.srForm; if(!f) return;
+  const text = srUnitCountText(f);
+  const line = document.getElementById('sr-blocked'), save = document.getElementById('sr-save'), head = document.getElementById('sr-unit-count');
+  if(line) line.textContent = text;
+  if(save) save.setAttribute('aria-disabled', text ? 'true' : 'false');
+  if(head) head.textContent = text || 'All set for this unit.';
+}
+function srUnitProblem(f){
+  if(!srUnitApplies(f)) return null;
+  for(const gap of f.gaps){
+    if(gap.kind === 'field' && !srAtsOff(f, gap.item) && !f.unit.excuses[gap.item]){
+      const v = srFieldValue(f, gap.item);
+      if(v.error) return {message: v.error, focus: 'unit-f-' + gap.item};
+    }
+  }
+  const c = srUnitCounts(f);
+  if(!c.first) return null;
+  return {message: srUnitCountText(f) + '. Fill each one in, or tap “Couldn’t…” and say why.',
+          focus: (c.first.kind === 'slot' ? 'unit-s-' : 'unit-f-') + c.first.item};
+}
+function srUnitPayload(f){
+  if(!srUnitApplies(f)) return null;
+  const unit = {fields: {}, slots: {}};
+  f.gaps.forEach(gap=>{
+    if(srAtsOff(f, gap.item)) return;
+    const ex = f.unit.excuses[gap.item];
+    if(gap.kind === 'slot'){
+      const p = srSlotPhoto(f, gap.item);
+      if(!(p && p.state === 'saved') && ex) unit.slots[gap.item] = {excuse: {reason: ex.reason, note: (ex.note || '').trim()}};
+      return;
+    }
+    const v = srFieldValue(f, gap.item);
+    if(v.value !== null && !v.error) unit.fields[gap.item] = {value: v.value, was: null};
+    else if(ex) unit.fields[gap.item] = {excuse: {reason: ex.reason, note: (ex.note || '').trim()}};
+    else if(srOnPhoto(f, gap.item)) unit.fields[gap.item] = {onPhoto: true};
+  });
+  if(f.unit.noAts) unit.noTransferSwitch = {reason: f.unit.noAts.trim()};
+  if(f.unit.pin) unit.pin = {lat: f.unit.pin.lat, lng: f.unit.pin.lng, accuracyM: f.unit.pin.accuracyM, method: 'gps'};
+  const empty = !Object.keys(unit.fields).length && !Object.keys(unit.slots).length && !unit.noTransferSwitch && !unit.pin;
+  return empty ? null : unit;
+}
+function srUnitHtml(f){
+  if(!srUnitApplies(f)) return '';
+  const g = state.generators.find(x=>x.id===f.generatorId);
+  const gaps = f.gaps.filter(gap=>!srAtsOff(f, gap.item));
+  const atsGaps = f.gaps.some(gap=>ATS_FIELDS.includes(gap.item) || ATS_SLOTS.includes(gap.item));
+  let html = '';
+  if(f.gaps.length){
+    html += `<section class="unit-sec" aria-labelledby="sr-unit-title">
+      <h3 id="sr-unit-title">Missing info for this unit</h3>
+      <div id="sr-unit-count" class="sr-unit-count">${esc(srUnitCountText(f) || 'All set for this unit.')}</div>
+      ${gaps.filter(x=>x.kind==='field').map(gap=>srUnitFieldHtml(f, gap)).join('')}
+      ${atsGaps ? `<div class="checkbox-row" style="margin:10px 0;">
+        <input type="checkbox" id="unit-noats" ${f.unit.noAts !== null ? 'checked' : ''} onchange="srUnitNoAts(this)">
+        <label for="unit-noats" style="margin:0;">This unit has no transfer switch</label></div>
+        ${f.unit.noAts !== null ? `<input type="text" id="unit-noats-reason" maxlength="500" placeholder="Why? (e.g. manual interlock, portable)" value="${esc(f.unit.noAts)}" oninput="srUnitNoAtsReason(this)" style="margin-bottom:10px;">` : ''}` : ''}
+      ${gaps.filter(x=>x.kind==='slot').map(gap=>srUnitSlotHtml(f, gap.item, true, gap)).join('')}
+    </section>`;
+  }
+  const optional = SLOTS.filter(s=>!s[2]);
+  const filled = SLOTS.filter(s=>s[2] && g && g.slots && g.slots[s[0]] && !f.gaps.some(x=>x.item===s[0]));
+  const taken = (f.photos || []).filter(p=>p.slot && optional.concat(filled).some(s=>s[0]===p.slot)).length;
+  html += `<details class="unit-more" ${f.unit.open.more ? 'open' : ''} ontoggle="state.srForm && (state.srForm.unit.open.more = this.open)">
+    <summary>More photos (optional)${taken ? ` · ${taken} taken` : ''} · location</summary>
+    ${optional.map(s=>srUnitSlotHtml(f, s[0], false)).join('')}
+    ${filled.length ? `<div class="sub-cell" style="margin:10px 0 4px;">Already on file: retake only if the unit changed.</div>${filled.map(s=>srUnitSlotHtml(f, s[0], false, null, g.slots[s[0]])).join('')}` : ''}
+    <div class="unit-item" id="sr-pin">${srPinHtml(f, g)}</div>
+  </details>`;
+  return html;
+}
+function srUnitFieldHtml(f, gap){
+  const key = gap.item, id = 'unit-f-' + key, ex = f.unit.excuses[key];
+  const value = f.unit.fields[key] || '';
+  let input;
+  if(key === 'fuelType'){
+    input = `<div class="seg-group" role="radiogroup" aria-label="Fuel type">${Object.entries(FUEL_LABELS).map(([k, l])=>
+      `<label class="seg"><input type="radio" name="unit-fuel" value="${k}" ${value===k?'checked':''} ${ex?'disabled':''} data-unit="${key}" onchange="srUnitField(this)"><span>${l}</span></label>`).join('')}</div>`;
+  } else {
+    const numeric = key === 'kw' || key === 'atsAmps';
+    input = `<input type="text" id="${id}-v" data-unit="${key}" value="${esc(value)}" maxlength="200" ${ex?'disabled':''}
+      ${numeric ? `inputmode="${key==='kw'?'decimal':'numeric'}"` : 'autocapitalize="characters"'} autocomplete="off" oninput="srUnitField(this)"
+      aria-label="${esc(gap.label)}" placeholder="${key==='kw' ? 'e.g. 22' : key==='atsAmps' ? 'e.g. 200' : ''}">`;
+  }
+  const onPhoto = !value && !ex && srOnPhoto(f, key);
+  const v = srFieldValue(f, key);
+  return `<div class="unit-item" id="${id}">
+    <div class="ck-label">${esc(gap.label)}${gap.was ? ` <span class="ck-range">last time: couldn’t (${esc(gap.was.toLowerCase())})</span>` : ''}</div>
+    ${input}
+    <div class="ck-hint ${v.error ? 'bad' : ''}" id="${id}-hint">${v.error ? esc(v.error) : onPhoto ? 'On the nameplate photo: the office will type it. Or type it now.' : ''}</div>
+    ${srExcuseHtml(f, key, gap.label, 'Couldn’t get it')}
+  </div>`;
+}
+function srUnitSlotHtml(f, slot, required, gap, onFile){
+  const id = 'unit-s-' + slot, label = SLOT_LABELS[slot], p = srSlotPhoto(f, slot), ex = f.unit.excuses[slot];
+  let tile = '';
+  if(p){
+    if(p.state === 'saving') tile = `<div class="ph-tile"><span class="ph-wait">Saving…</span></div>`;
+    else if(p.state === 'failed' || p.state === 'missing'){
+      tile = `<div class="ph-tile bad" role="alert"><div class="ph-msg">${esc(p.state === 'missing' ? 'Not on this phone any more. Take it again.' : (p.error || 'Not kept on this phone.'))}</div><div class="ph-acts">
+        ${p.state === 'failed' && photoFiles[p.clientId] ? `<button type="button" data-photo-id="${esc(p.clientId)}" onclick="phRetry(this.dataset.photoId)">Try again</button>` : ''}
+        <button type="button" data-photo-id="${esc(p.clientId)}" onclick="phRemove(this.dataset.photoId)">Remove</button></div></div>`;
+    } else tile = `<div class="ph-tile"><img data-photo="${esc(p.clientId)}" alt="${esc(label)}"><div class="ph-acts">
+        <button type="button" data-photo-id="${esc(p.clientId)}" onclick="phRemove(this.dataset.photoId)">Remove</button></div></div>`;
+  } else if(onFile){
+    tile = `<div class="ph-tile"><img src="/api/attachments/${onFile.attachmentId}/file" alt="${esc(label)} on file" loading="lazy"><div class="ph-note" style="padding:3px 5px;">${fmtDate(onFile.date)}</div></div>`;
+  }
+  const take = ex ? '' : `<label class="ph-add"><input type="file" accept="image/*" capture="environment" data-slot="${slot}" onchange="srSlotTake(this)" aria-label="${onFile || p ? 'Retake' : 'Take'} the ${esc(label.toLowerCase())} photo">📷 ${p ? 'Take again' : onFile ? 'Retake' : 'Take photo'}</label>`;
+  return `<div class="unit-item" id="${id}">
+    <div class="ck-label">${esc(label)}${required ? '' : onFile ? '' : ' <span class="ck-range">optional</span>'}${gap && gap.was ? ` <span class="ck-range">last time: couldn’t (${esc(gap.was.toLowerCase())})</span>` : ''}</div>
+    <div class="ph-row">${tile}${take}</div>
+    ${required && !p ? srExcuseHtml(f, slot, label, 'Couldn’t take it') : ''}
+  </div>`;
+}
+function srExcuseHtml(f, item, label, linkText){
+  const ex = f.unit.excuses[item];
+  if(!ex) return `<button type="button" class="link-btn ck-note-btn" data-item="${esc(item)}" onclick="srUnitExcuse(this)">${esc(linkText)}…</button>`;
+  return `<div class="excuse-box"><div class="seg-group" role="radiogroup" aria-label="Why couldn't you: ${esc(label)}">${EXCUSE_REASONS.map(([k, l])=>
+      `<label class="seg"><input type="radio" name="ex-${esc(item)}" value="${k}" ${ex.reason===k?'checked':''} data-item="${esc(item)}" onchange="srUnitExcuseReason(this)"><span>${l}</span></label>`).join('')}</div>
+    <input type="text" class="ck-note" maxlength="500" data-item="${esc(item)}" value="${esc(ex.note || '')}" placeholder="${ex.reason==='other' ? 'Say why (required)' : 'Note (optional)'}" oninput="srUnitExcuseNote(this)" aria-label="${esc(label)}: note">
+    <button type="button" class="link-btn ck-note-btn" data-item="${esc(item)}" onclick="srUnitExcuseCancel(this)">I can do it after all</button></div>`;
+}
+function srRefreshUnit(focusId){
+  const f = state.srForm, box = document.getElementById('sr-unit');
+  if(!f || !box) return;
+  const active = focusId || (document.activeElement && document.activeElement.id);
+  box.innerHTML = srUnitHtml(f);
+  linkFormLabels(box);
+  fillPhotoThumbs(box);
+  srUpdateBlocked();
+  if(active){ const el = document.getElementById(active); if(el) el.focus({preventScroll: true}); }
+}
+function srUnitField(el){
+  const f = state.srForm; if(!f) return;
+  const key = el.dataset.unit;
+  f.unit.fields[key] = el.value;
+  const hint = document.getElementById(`unit-f-${key}-hint`);
+  const v = srFieldValue(f, key);
+  if(hint){ hint.className = 'ck-hint' + (v.error ? ' bad' : ''); hint.textContent = v.error || (!el.value && srOnPhoto(f, key) ? 'On the nameplate photo: the office will type it. Or type it now.' : ''); }
+  if(!v.error) document.getElementById('unit-f-' + key)?.classList.remove('missing');
+  srChanged();
+}
+function srUnitExcuse(btn){
+  const f = state.srForm; if(!f) return;
+  f.unit.excuses[btn.dataset.item] = {reason: '', note: ''};
+  srRefreshUnit(); srChanged();
+}
+function srUnitExcuseReason(el){
+  const f = state.srForm; if(!f) return;
+  f.unit.excuses[el.dataset.item].reason = el.value;
+  srRefreshUnit(el.id); srChanged();
+}
+function srUnitExcuseNote(el){ const f = state.srForm; if(!f) return; f.unit.excuses[el.dataset.item].note = el.value; srChanged(); }
+function srUnitExcuseCancel(btn){
+  const f = state.srForm; if(!f) return;
+  delete f.unit.excuses[btn.dataset.item];
+  srRefreshUnit(); srChanged();
+}
+function srUnitNoAts(el){
+  const f = state.srForm; if(!f) return;
+  f.unit.noAts = el.checked ? '' : null;
+  srRefreshUnit(el.checked ? 'unit-noats-reason' : 'unit-noats'); srChanged();
+}
+function srUnitNoAtsReason(el){ const f = state.srForm; if(!f) return; f.unit.noAts = el.value; srChanged(); }
+async function srSlotTake(input){
+  const f = state.srForm, slot = input.dataset.slot;
+  const file = input.files && input.files[0];
+  input.value = '';
+  if(!f || !file) return;
+  const before = srSlotPhoto(f, slot);  // one photo per slot per visit: a new one replaces this visit's last
+  if(before){ f.photos = f.photos.filter(x=>x !== before); discardPhotos([before.clientId]); }
+  const p = {clientId: newClientId(), slot, state: 'saving', error: null, takenAt: new Date().toISOString()};
+  photoFiles[p.clientId] = file;
+  f.photos.push(p);
+  delete f.unit.excuses[slot];
+  srRefreshUnit();
+  await phKeep(f, p);
+}
+// Validation problems for an excuse: a reason is required, and a note for "Other".
+function srExcuseProblem(f){
+  for(const [item, ex] of Object.entries(f.unit.excuses || {})){
+    if(srAtsOff(f, item)) continue;
+    const id = (SLOT_LABELS[item] ? 'unit-s-' : 'unit-f-') + item;
+    if(!ex.reason) return {message: 'Choose why it couldn’t be done.', focus: id};
+    if(ex.reason === 'other' && !(ex.note || '').trim()) return {message: 'Add a note saying why.', focus: id};
+  }
+  if(f.unit.noAts !== null && f.unit.noAts !== undefined && !(f.unit.noAts || '').trim()) return {message: 'Say why there’s no transfer switch.', focus: 'unit-noats-reason'};
+  return null;
+}
+
+/* ---- the GPS pin, taken at the unit (works with no signal) ---- */
+// Watches the position for up to 30 seconds and keeps the best fix. 25 m or better is taken at once;
+// anything worse waits for the user: "Use anyway (±60 m)" or Cancel. Nothing is saved until then.
+const PIN_GOOD_M = 25, PIN_WAIT_MS = 30000;
+let pinWatch = null, pinTimer = null;
+function srPinHtml(f, g){
+  const w = f.pinWait, pin = f.unit.pin;
+  const onFile = g && g.pin;
+  if(w){
+    return `<div class="ck-label">Location</div><div class="pin-wait" role="status">${w.best
+      ? `Waiting for better accuracy (now ±${Math.round(w.best.accuracy)} m)…` : 'Finding your location…'}</div>
+      <div class="ph-row">${w.best ? `<button type="button" class="btn btn-secondary btn-sm" onclick="srPinAccept()">Use anyway (±${Math.round(w.best.accuracy)} m)</button>` : ''}
+      <button type="button" class="btn btn-ghost btn-sm" onclick="srPinCancel()">Cancel</button></div>`;
+  }
+  return `<div class="ck-label">Location <span class="ck-range">optional</span></div>
+    <div class="sub-cell">${pin ? `Pinned here (±${Math.round(pin.accuracyM)} m). It’s sent with this record.`
+      : onFile ? `Pinned on file (${onFile.method === 'gps' ? 'GPS' : 'map'}). Stand at the generator to pin it again.` : 'Stand next to the generator and tap the button.'}</div>
+    <div class="ph-row">${f.pinError ? `<div class="ck-hint bad">${esc(f.pinError)}</div>` : ''}
+      <button type="button" class="btn btn-secondary btn-sm" id="sr-pin-btn" onclick="srPinStart()">📍 ${pin || onFile ? 'Pin it again here' : 'Pin generator here'}</button>
+      ${pin ? `<button type="button" class="btn btn-ghost btn-sm" onclick="srPinClear()">Remove</button>` : ''}</div>`;
+}
+function srRefreshPin(){
+  const f = state.srForm, box = document.getElementById('sr-pin');
+  if(f && box) box.innerHTML = srPinHtml(f, state.generators.find(x=>x.id===f.generatorId));
+}
+function srPinStop(){
+  if(pinWatch !== null && navigator.geolocation) navigator.geolocation.clearWatch(pinWatch);
+  pinWatch = null; clearTimeout(pinTimer);
+}
+function srPinStart(){
+  const f = state.srForm; if(!f) return;
+  f.pinError = null;
+  if(!navigator.geolocation){ f.pinError = 'This phone can’t share its location with the app.'; srRefreshPin(); return; }
+  srPinStop();
+  f.pinWait = {best: null};
+  srRefreshPin();
+  pinWatch = navigator.geolocation.watchPosition(pos=>{
+    if(state.srForm !== f || !f.pinWait) return srPinStop();
+    const c = pos.coords;
+    if(!f.pinWait.best || c.accuracy < f.pinWait.best.accuracy) f.pinWait.best = {lat: c.latitude, lng: c.longitude, accuracy: c.accuracy};
+    if(c.accuracy <= PIN_GOOD_M) return srPinAccept();
+    srRefreshPin();
+  }, err=>{
+    if(state.srForm !== f) return;
+    srPinStop();
+    f.pinWait = null;
+    f.pinError = err.code === 1 ? 'Location is turned off for this app. Allow it in the phone’s settings, then try again.' : 'Couldn’t get a location. Try again in the open.';
+    srRefreshPin();
+  }, {enableHighAccuracy: true, maximumAge: 0, timeout: PIN_WAIT_MS});
+  pinTimer = setTimeout(()=>{ if(pinWatch !== null && navigator.geolocation){ navigator.geolocation.clearWatch(pinWatch); pinWatch = null; } }, PIN_WAIT_MS);
+}
+function srPinAccept(){
+  const f = state.srForm; if(!f || !f.pinWait || !f.pinWait.best) return;
+  const b = f.pinWait.best;
+  srPinStop();
+  f.unit.pin = {lat: +b.lat.toFixed(7), lng: +b.lng.toFixed(7), accuracyM: Math.round(b.accuracy * 10) / 10, at: new Date().toISOString()};
+  f.pinWait = null;
+  srRefreshPin(); srChanged();
+}
+function srPinCancel(){ const f = state.srForm; srPinStop(); if(f){ f.pinWait = null; srRefreshPin(); } }
+function srPinClear(){ const f = state.srForm; if(!f) return; f.unit.pin = null; srRefreshPin(); srChanged(); }
+
 /* ---- problem photos on flagged checklist items (new records only) ---- */
 // The form lists its photos in f.photos: {clientId, checklistItem, state, error, takenAt}. state:
 // 'saving' (being made smaller / kept), 'saved' (kept in IndexedDB), 'failed' (couldn't be kept: the camera
@@ -1616,9 +2057,9 @@ async function ckPhoto(input){
 async function phKeep(f, p){
   const file = photoFiles[p.clientId];
   try {
-    const ready = await preparePhoto(file, 'detail');
-    await photoStore.put({clientId: p.clientId, username: state.currentUser.username, checklistItem: p.checklistItem,
-                          takenAt: p.takenAt, ...ready});
+    const ready = await preparePhoto(file, p.slot ? ((SLOTS.find(x=>x[0]===p.slot) || [])[3] || 'detail') : 'detail');
+    await photoStore.put({clientId: p.clientId, username: state.currentUser.username, checklistItem: p.checklistItem || null,
+                          slot: p.slot || null, takenAt: p.takenAt, ...ready});
     p.state = 'saved'; p.error = null; p.bytes = ready.bytes;
     delete photoFiles[p.clientId];
   } catch(e){
@@ -1626,7 +2067,7 @@ async function phKeep(f, p){
     p.error = e && /process the photo/.test(e.message) ? e.message : photoStoreError(e);
   }
   if(state.srForm !== f) return;
-  srRefreshPhotos(p.checklistItem);
+  phRefresh(p);
   srChanged();
   srPersist();  // the draft names the photo as soon as it's kept
   if(p.state === 'failed') showToast(p.error);
@@ -1635,7 +2076,7 @@ async function phRetry(clientId){
   const f = state.srForm; if(!f) return;
   const p = f.photos.find(x=>x.clientId === clientId);
   if(!p || !photoFiles[clientId]) return;
-  p.state = 'saving'; srRefreshPhotos(p.checklistItem);
+  p.state = 'saving'; phRefresh(p);
   await phKeep(f, p);
 }
 function phRemove(clientId){
@@ -1648,7 +2089,7 @@ function phRemove(clientId){
     dropPhotoUrl(clientId);
     try { await photoStore.remove(clientId); } catch(e){}
     if(state.srForm !== f) return;
-    srRefreshPhotos(p.checklistItem); srChanged(); srPersist();
+    phRefresh(p); srChanged(); srPersist();
   };
   if(p.state !== 'saved') return remove();
   askDialog({title: 'Remove this photo?', message: 'It will be deleted from this phone.',
@@ -1665,17 +2106,19 @@ async function srCheckPhotos(f){
     const next = rec ? 'saved' : (p.state === 'saving' && photoFiles[p.clientId] ? 'saving' : 'missing');
     if(next !== p.state){ p.state = next; changed = true; }
   }
-  if(changed && state.srForm === f){ [...new Set(f.photos.map(p=>p.checklistItem))].forEach(srRefreshPhotos); srChanged(); }
+  if(changed && state.srForm === f){ [...new Set(f.photos.filter(p=>p.checklistItem).map(p=>p.checklistItem))].forEach(srRefreshPhotos); srRefreshUnit(); srChanged(); }
 }
 function srPhotoProblem(f){
   const photos = f.kind === 'new' ? (f.photos || []) : [];
   const saving = photos.find(p=>p.state === 'saving');
-  if(saving) return {message: 'A photo is still being saved on this phone. Wait a moment, then save.', focus: 'ck-' + saving.checklistItem};
+  if(saving) return {message: 'A photo is still being saved on this phone. Wait a moment, then save.', focus: phFocusId(saving)};
   const bad = photos.find(p=>p.state === 'failed' || p.state === 'missing');
-  if(bad) return {message: 'A photo couldn’t be kept on this phone. Try again, or remove it.', focus: 'ck-' + bad.checklistItem};
-  if(photos.length && !srShowsChecklist(f)) return {message: 'Photos go with checklist items. Keep the checklist, or remove the photos first.', focus: 'sr-noChecklist'};
+  if(bad) return {message: 'A photo couldn’t be kept on this phone. Try again, or remove it.', focus: phFocusId(bad)};
+  if(photos.some(p=>p.checklistItem) && !srShowsChecklist(f)) return {message: 'Problem photos go with checklist items. Keep the checklist, or remove those photos first.', focus: 'sr-noChecklist'};
   return null;
 }
+function phFocusId(p){ return p.slot ? 'unit-s-' + p.slot : 'ck-' + p.checklistItem; }
+function phRefresh(p){ if(p.slot) srRefreshUnit(); else srRefreshPhotos(p.checklistItem); }
 // Deletes the photos a discarded form or entry named (after the user confirmed the discard).
 function discardPhotos(ids){
   return Promise.all((ids || []).map(id=>{ delete photoFiles[id]; dropPhotoUrl(id); return photoStore.remove(id).catch(()=>{}); }));
@@ -1702,6 +2145,10 @@ function srValidate(f){
   if(f.fields.serviceDate > today()) return {message: 'The service date can’t be in the future.', focus: 'sr-serviceDate'};
   const photoProblem = srPhotoProblem(f);
   if(photoProblem) return photoProblem;
+  const excuseProblem = srUnitApplies(f) ? srExcuseProblem(f) : null;
+  if(excuseProblem) return excuseProblem;
+  const unitProblem = srUnitProblem(f);
+  if(unitProblem) return unitProblem;
   const version = srVersion(f);
   if(!srShowsChecklist(f) || (f.kind === 'edit' && !version)) return null;
   if(!version) return {message: 'The checklist couldn’t be loaded, so this visit can’t be saved yet. Reload when you have signal.', focus: null};
@@ -1734,8 +2181,13 @@ function srPayload(f){
       const a = f.answers[i.key];
       p.answers[i.key] = a.na ? {na: true, note: a.note.trim()} : {value: ckParse(i, a), note: a.note.trim()};
     });
-    const photos = f.kind === 'new' ? (f.photos || []).filter(x=>x.state === 'saved') : [];
-    if(photos.length) p.photos = photos.map(x=>({clientId: x.clientId, checklistItem: x.checklistItem}));
+  }
+  if(f.kind === 'new'){
+    const showCk = !!(version && srShowsChecklist(f));
+    const photos = (f.photos || []).filter(x=>x.state === 'saved' && (x.slot || showCk));
+    if(photos.length) p.photos = photos.map(x=>x.slot ? {clientId: x.clientId, slot: x.slot} : {clientId: x.clientId, checklistItem: x.checklistItem});
+    const unit = srUnitPayload(f);
+    if(unit) p.unit = unit;
   }
   return p;
 }
@@ -1744,6 +2196,7 @@ function srShowError(f, focusId){
   if(box) box.innerHTML = f.error ? `<div class="field-error sr-error-box" role="alert">${esc(f.error)}</div>` : '';
   (f.missing || []).forEach(k=>{ const row = document.getElementById('ck-' + k); if(row) row.classList.add('missing'); });
   const target = focusId && document.getElementById(focusId);
+  if(target && /^unit-/.test(focusId)) target.classList.add('missing');
   if(target){ target.scrollIntoView({block: 'center', behavior: 'smooth'}); const input = target.matches('input,select,textarea') ? target : target.querySelector('input:not([disabled])'); if(input) input.focus({preventScroll: true}); }
   else if(box) box.scrollIntoView({block: 'nearest'});
 }
@@ -1982,7 +2435,8 @@ function photoEntryRowHtml(e){
   const total = (e.payload.photos || []).length, done = (e.photosDone || []).length;
   const errors = e.photoErrors || {};
   const bad = Object.keys(errors);
-  const item = id => { const p = e.payload.photos.find(x=>x.clientId===id); const v = checklistVersion(e.payload.checklistVersion || (e.form && e.form.checklistVersion));
+  const item = id => { const p = e.payload.photos.find(x=>x.clientId===id); if(p && p.slot) return SLOT_LABELS[p.slot] || 'Photo';
+                       const v = checklistVersion(e.payload.checklistVersion || (e.form && e.form.checklistVersion));
                        const i = p && v ? v.items.find(x=>x.key===p.checklistItem) : null; return i ? i.label : 'Photo'; };
   return `<div class="phone-row" style="flex-wrap:wrap;">
     <div class="phone-main">
@@ -2329,6 +2783,7 @@ function render(){
   linkFormLabels(root);
   fillPhotoThumbs(root);
   mountGenMap();
+  mountPinMap();
 }
 
 // Tie each .form-group label to its control so screen readers announce it and clicking the label focuses it.
@@ -2531,8 +2986,8 @@ function generatorCardHtml(g){
   <div class="gen-card">
     <div class="nameplate">
       <div class="np-make">${esc(g.make)}</div>
-      <div class="np-model">${esc(g.model)}</div>
-      <div class="np-serial">S/N ${esc(g.serial)}</div>
+      <div class="np-model">${esc(modelText(g))}</div>
+      <div class="np-serial">${esc(serialText(g))}</div>
     </div>
     <div class="gen-card-body">
       <div class="gen-card-row">
@@ -2564,7 +3019,8 @@ function generatorCardHtml(g){
 /* ============ RENDER: GENERATORS LIST (all customers) ============ */
 function refreshGeneratorsPanel(){
   if(state.genView==='map'){ refreshGenMap(); return; }
-  const el = document.getElementById('generators-panel-holder'); if(el) el.innerHTML = generatorsPanelHtml();
+  const el = document.getElementById('generators-panel-holder');
+  if(el){ el.innerHTML = state.genView==='missing' ? missingInfoPanelHtml() : generatorsPanelHtml(); fillPhotoThumbs(el); }
 }
 function updateGenSearch(val){ state.genSearch = val; refreshGeneratorsPanel(); }
 function updateGenFilterBrand(val){ state.genFilterBrand = val; render(); }
@@ -2580,7 +3036,7 @@ function filteredGenerators(){
     if(state.genFilterStatus && serviceStatus(g).label !== state.genFilterStatus) return false;
     if(!q) return true;
     const cust = customerById(g.customerId);
-    return g.make.toLowerCase().includes(q) || g.model.toLowerCase().includes(q) || g.serial.toLowerCase().includes(q) ||
+    return g.make.toLowerCase().includes(q) || (g.model||'').toLowerCase().includes(q) || (g.serial||'').toLowerCase().includes(q) ||
       (g.physicalAddress||'').toLowerCase().includes(q) || (cust && cust.name.toLowerCase().includes(q));
   });
 }
@@ -2599,8 +3055,8 @@ function generatorsPanelHtml(){
         const status = serviceStatus(g);
         return `<tr class="row-link" tabindex="0" onclick='openModal({type:"generator-detail", genId:${g.id}})'>
           <td>
-            <div class="name-cell">${esc(g.make)} ${esc(g.model)}</div>
-            <div class="sub-cell">S/N ${esc(g.serial)}</div>
+            <div class="name-cell">${esc(g.make)} ${esc(g.model || '(model unknown)')}</div>
+            <div class="sub-cell">${esc(serialText(g))}</div>${missingLineHtml(g)}
           </td>
           <td class="row-link" data-label="Customer" onclick="event.stopPropagation(); goTo('customer-detail', ${g.customerId})">${cust? esc(cust.name) : '<i>Unknown</i>'}</td>
           <td class="m-sub wrap-any${g.physicalAddress ? '' : ' m-empty'}">${esc((g.physicalAddress||'').split('\n')[0]) || '—'}</td>
@@ -2643,12 +3099,109 @@ function renderGeneratorsList(){
       ${(state.genFilterBrand || state.genFilterStatus) ? `<button class="btn btn-ghost btn-sm" onclick="clearGenFilters()">Clear filters</button>` : ''}
     </div>
     <div class="tabs" role="tablist">
-      ${[['list','List'],['map','Map']].map(([k,label])=>`<button class="tab ${state.genView===k?'active':''}" role="tab" aria-selected="${state.genView===k}" onclick="setGenView('${k}')">${label}</button>`).join('')}
+      ${[['list','List'],['missing','Missing info'],['map','Map']].map(([k,label])=>`<button class="tab ${state.genView===k?'active':''}" role="tab" aria-selected="${state.genView===k}" onclick="setGenView('${k}')">${label}${k==='missing' ? `<span class="tab-count">${filteredGenerators().filter(g=>!g.complete).length}</span>` : ''}</button>`).join('')}
     </div>
     ${state.genView==='map'
       ? `<div id="gen-map-slot" class="gen-map"><div class="gen-map-loading">Loading map…</div></div><div id="gen-map-info">${genMapInfoHtml()}</div>`
-      : `<div id="generators-panel-holder">${generatorsPanelHtml()}</div>`}
+      : `<div id="generators-panel-holder">${state.genView==='missing' ? missingInfoPanelHtml() : generatorsPanelHtml()}</div>`}
   `;
+}
+
+/* ============ MISSING INFO (office): units with gaps, what they need, typing from nameplate photos ============ */
+// Chips filter by what's missing; the counts are over the units the search/brand/status filters leave.
+const MISSING_CHIPS = [['', 'All'], ['on_photo', 'Needs typing'], ['disputed', 'Disputed'], ['excused', 'Couldn’t at the visit'],
+  ...UNIT_FIELDS.map(([k, l])=>[k, l]), ...SLOTS.filter(s=>s[2]).map(([k, l])=>[k, l + ' photo'])];
+function missingMatches(g, chip){
+  if(!chip) return true;
+  if(['on_photo','disputed','excused'].includes(chip)) return g.missing.some(m=>m.state === chip);
+  return g.missing.some(m=>m.item === chip);
+}
+function setMissingFilter(chip){ state.missingFilter = chip; refreshGeneratorsPanel(); }
+function missingInfoPanelHtml(){
+  const incomplete = filteredGenerators().filter(g=>!g.complete);
+  const chip = state.missingFilter || '';
+  const counts = Object.fromEntries(MISSING_CHIPS.map(([k])=>[k, incomplete.filter(g=>missingMatches(g, k)).length]));
+  const rows = incomplete.filter(g=>missingMatches(g, chip)).sort((a,b)=>b.missing.length - a.missing.length || a.make.localeCompare(b.make));
+  const chips = `<div class="chip-row"><label for="missing-filter" class="sub-cell" style="margin:0;">Show</label>
+    <select id="missing-filter" class="search-input filter-select" onchange="setMissingFilter(this.value)">${MISSING_CHIPS.filter(([k])=>!k || counts[k] || k===chip).map(([k, l])=>
+    `<option value="${esc(k)}" ${chip===k?'selected':''}>${esc(k ? l : 'Everything missing')} (${counts[k]})</option>`).join('')}</select></div>`;
+  if(!rows.length){
+    return chips + `<div class="panel"><div class="empty-state"><div class="big">${incomplete.length ? 'Nothing here' : 'Every unit is complete'}</div>${incomplete.length ? 'No unit matches this filter.' : 'All required details and photos are on file.'}</div></div>`;
+  }
+  return chips + `<div class="panel"><div class="phone-list">${rows.map(g=>missingRowHtml(g, chip)).join('')}</div></div>`;
+}
+function missingRowHtml(g, chip){
+  const cust = customerById(g.customerId);
+  let extra = '';
+  if(chip === 'on_photo' && can('generators.edit')) extra = typingFormHtml(g);
+  if(chip === 'disputed' && can('generators.edit')) extra = disputesHtml(g);
+  return `<div class="phone-row missing-row" style="flex-wrap:wrap;" data-gen="${g.id}">
+    <div class="phone-main" style="flex:1 1 220px;">
+      <button type="button" class="link-btn name-cell" style="text-align:left;" onclick="openModal({type:'generator-detail', genId:${g.id}})">${esc(g.make)} ${esc(g.model || '(model unknown)')}</button>
+      <div class="sub-cell">${esc(serialText(g))}${cust ? ' · ' + esc(cust.name) : ''}</div>
+      ${missingLineHtml(g)}
+    </div>${extra}</div>`;
+}
+// Type the fields that are on a nameplate photo, with the photo beside the inputs.
+function typingFormHtml(g){
+  const items = g.missing.filter(m=>m.state === 'on_photo');
+  const plates = [...new Set(items.map(m=>Object.keys(NAMEPLATE_COVERS).find(s=>NAMEPLATE_COVERS[s].includes(m.item))))]
+    .filter(s=>g.slots && g.slots[s]);
+  return `<form class="typing-form" onsubmit="saveTyping(event, ${g.id})">
+    <div class="typing-photos">${plates.map(s=>`<a href="/api/attachments/${g.slots[s].attachmentId}/file" target="_blank" rel="noopener">
+      <img src="/api/attachments/${g.slots[s].attachmentId}/file" alt="${esc(SLOT_LABELS[s])}"></a>`).join('') || '<span class="sub-cell">The nameplate photo hasn’t arrived yet.</span>'}</div>
+    <div class="typing-fields">${items.map(m=>`<label class="typing-field"><span>${esc(m.label)}</span>
+      ${m.item === 'fuelType'
+        ? `<select name="${esc(m.item)}"><option value="">—</option>${Object.entries(FUEL_LABELS).map(([k,l])=>`<option value="${k}">${l}</option>`).join('')}</select>`
+        : `<input type="text" name="${esc(m.item)}" maxlength="200" ${['kw','atsAmps'].includes(m.item) ? 'inputmode="decimal"' : ''} autocomplete="off">`}</label>`).join('')}
+      <button type="submit" class="btn btn-secondary btn-sm">Save</button></div></form>`;
+}
+function disputesHtml(g){
+  return `<div class="typing-fields">${g.missing.filter(m=>m.state === 'disputed').map(m=>{
+    const shown = m.item === 'fuelType' ? (FUEL_LABELS[m.proposed] || m.proposed) : m.proposed;
+    return `<div class="dispute">${esc(m.label)}: on file <b>${esc(unitFieldText(g, m.item))}</b>, ${esc(m.by || 'the tech')} entered <b>${esc(shown)}</b>.
+      <button type="button" class="link-btn" data-gen="${g.id}" data-key="${esc(m.item)}" data-value="${esc(m.proposed)}" onclick="resolveDispute(this, true)">Use the tech’s</button> ·
+      <button type="button" class="link-btn" data-gen="${g.id}" data-key="${esc(m.item)}" onclick="resolveDispute(this, false)">Keep what’s on file</button></div>`;
+  }).join('')}</div>`;
+}
+// Saves a generator with some fields changed, sending the rest as they are (the PUT replaces them all).
+async function putGenerator(g, changes, resolve){
+  const body = {make: g.make, model: g.model, serial: g.serial, kw: g.kw, fuelType: g.fuelType, atsMake: g.atsMake,
+                atsModel: g.atsModel, atsAmps: g.atsAmps, physicalAddress: g.physicalAddress, installDate: g.installDate,
+                lastServiceDate: g.lastServiceDate, nextServiceDate: g.nextServiceDate, installerName: g.installerName,
+                notes: g.notes, expectedUpdatedAt: g.updatedAt, resolveDisputes: resolve || [], ...changes};
+  mergeGenerator(await apiCall('/generators/' + g.id, {method:'PUT', body: JSON.stringify(body)}));
+}
+function saveTyping(e, genId){
+  e.preventDefault();
+  const form = e.target, g = state.generators.find(x=>x.id===genId);
+  const changes = {};
+  for(const el of form.querySelectorAll('input[name], select[name]')){
+    const key = el.name, raw = el.value.trim();
+    if(!raw) continue;
+    if(key === 'kw' || key === 'atsAmps'){
+      const n = unitNumber(raw, key);
+      if(n.error){ showToast(n.error); el.focus(); return; }
+      changes[key] = n.value;
+    } else changes[key] = raw;
+  }
+  if(!Object.keys(changes).length){ showToast('Type at least one value.'); return; }
+  return exclusive(form, async ()=>{
+    try { await putGenerator(g, changes); refreshGeneratorsPanel(); showToast('Saved.'); }
+    catch(err){ await handleSaveError(err); }
+  });
+}
+function resolveDispute(btn, useProposed){
+  const g = state.generators.find(x=>x.id === +btn.dataset.gen), key = btn.dataset.key;
+  let changes = {};
+  if(useProposed){
+    const v = btn.dataset.value;
+    changes[key] = (key === 'kw' || key === 'atsAmps') ? Number(v) : v;
+  }
+  return exclusive(btn, async ()=>{
+    try { await putGenerator(g, changes, [key]); refreshGeneratorsPanel(); showToast(useProposed ? 'Updated with the tech’s value.' : 'Kept what’s on file.'); }
+    catch(err){ await handleSaveError(err); }
+  });
 }
 
 /* ============ GENERATOR MAP ============ */
@@ -2774,8 +3327,8 @@ function genMapPopupHtml(units){
     const cust = customerById(g.customerId);
     const status = serviceStatus(g);
     return `<button type="button" class="map-pop-unit" onclick="openGenFromMap(${g.id})">
-        <span class="name-cell">${esc(g.make)} ${esc(g.model)}</span>
-        <span class="sub-cell">S/N ${esc(g.serial)}${cust ? ' · ' + esc(cust.name) : ''}</span>
+        <span class="name-cell">${esc(g.make)} ${esc(g.model || '(model unknown)')}</span>
+        <span class="sub-cell">${esc(serialText(g))}${cust ? ' · ' + esc(cust.name) : ''}</span>
         <span class="badge ${status.cls}"><span class="dot"></span>${esc(status.label)}</span>
       </button>`;
   }).join('')}</div>`;
@@ -2812,7 +3365,7 @@ function genMapInfoHtml(){
       const cust = customerById(g.customerId);
       const why = {no_address:'No address', incomplete:'Needs a town or ZIP', not_found:'Address not found', pending:'Looking up…'}[reason];
       return `<button type="button" class="map-unplaced-row" onclick="openGenFromMap(${g.id})">
-          <span><span class="name-cell">${esc(g.make)} ${esc(g.model)}</span> <span class="sub-cell">S/N ${esc(g.serial)}${cust ? ' · ' + esc(cust.name) : ''}</span></span>
+          <span><span class="name-cell">${esc(g.make)} ${esc(g.model || '(model unknown)')}</span> <span class="sub-cell">${esc(serialText(g))}${cust ? ' · ' + esc(cust.name) : ''}</span></span>
           <span class="sub-cell">${esc(why)}</span>
         </button>`;
     }).join('')}</div>` : ''}`;
@@ -2832,8 +3385,8 @@ function serviceRecordsTableHtml(rows, emptyMessage){
           <td class="m-sub">${fmtDate(r.date)}</td>
           <td>${cust? esc(cust.name) : '<i>Unknown</i>'}</td>
           <td>
-            <div class="name-cell">${esc(r.make)} ${esc(r.model)}</div>
-            <div class="sub-cell">S/N ${esc(r.serial)}</div>
+            <div class="name-cell">${esc(r.make)} ${esc(r.model || '(model unknown)')}</div>
+            <div class="sub-cell">${esc(serialText(r))}</div>
           </td>
           <td class="wrap-any">${photosBadgeHtml(r) ? `<div class="fu-line">${photosBadgeHtml(r)}</div>` : ''}${r.needsFollowUp ? `<div class="fu-line">${followUpBadgeHtml(r)} ${r.followUpHandledBy ? '' : esc((r.followUpReasons||[]).join(' · '))}</div>` : ''}${esc(r.detail)}${r.invoiced ? `<div class="sub-cell">Invoiced by ${esc(r.invoicedBy)||'—'} on ${fmtDate(r.invoicedAt)}</div>` : ''}</td>
           <td class="m-hide" style="text-align:right;"><span class="btn btn-ghost btn-sm">View →</span></td>
@@ -2951,7 +3504,7 @@ async function openRequest(id){
 function generatorOptionsHtml(customerId, selectedId){
   const gens = generatorsByCustomer(customerId);
   return `<option value="">— No specific generator —</option>` + gens.map(g=>
-    `<option value="${g.id}" ${g.id===selectedId?'selected':''}>${esc(g.make)} ${esc(g.model)} (S/N ${esc(g.serial)})</option>`).join('');
+    `<option value="${g.id}" ${g.id===selectedId?'selected':''}>${esc(unitLabel(g))}</option>`).join('');
 }
 function candidateCardHtml(reqId, c){
   return `<div class="match-card">
@@ -3004,7 +3557,7 @@ function requestDetailHtml(m){
       ${r.status==='dismissed'
         ? field('Dismissed', `${esc(r.dismissReason)||'—'}${r.handledBy ? `<div class="sub-cell">by ${esc(r.handledBy)}</div>` : ''}`)
         : field('Customer', linked ? `<button class="crumb" onclick="goTo('customer-detail', ${linked.id})">${esc(linked.name)}</button>` : 'Customer removed')
-          + field('Generator', linkedGen ? `${esc(linkedGen.make)} ${esc(linkedGen.model)} (S/N ${esc(linkedGen.serial)})` : '—')
+          + field('Generator', linkedGen ? esc(unitLabel(linkedGen)) : '—')
           + field('Handled by', `${esc(r.handledBy)||'—'} · ${fmtDateTime(r.handledAt)}`)}
       <div class="modal-actions detail-actions">
         <button type="button" class="btn btn-secondary" onclick="closeModal()">Close</button>
@@ -3183,8 +3736,8 @@ function generatorDetailHtml(genId){
     <div class="gen-card" style="border:none;">
       <div class="nameplate">
         <div class="np-make">${esc(g.make)}</div>
-        <div class="np-model">${esc(g.model)}</div>
-        <div class="np-serial">S/N ${esc(g.serial)}</div>
+        <div class="np-model">${esc(modelText(g))}</div>
+        <div class="np-serial">${esc(serialText(g))}</div>
       </div>
       <div class="gen-card-body">
         <div class="gen-card-row">
@@ -3203,6 +3756,7 @@ function generatorDetailHtml(genId){
         ${g.notes? `<div class="gen-notes">${esc(g.notes)}</div>` : ''}
       </div>
     </div>
+    ${unitInfoDetailHtml(g)}
     <div class="form-group" style="margin-top:16px;">
       <label>Attachments</label>
       <div class="panel" style="padding:10px 12px;">
@@ -3221,6 +3775,154 @@ function generatorDetailHtml(genId){
   </div>`;
 }
 
+/* ---- generator detail: unit details, photo slots, location (v0.12.0) ---- */
+function unitInfoDetailHtml(g){
+  const admin = can('generators.manage_info');
+  const missing = g.complete
+    ? `<div class="complete-line">✓ Every unit detail and required photo is on file.</div>`
+    : `<div class="photos-box" role="status"><div class="fu-title">Missing info</div><div>${esc(g.missing.map(missingText).join(', '))}</div>
+        <div class="sub-cell" style="margin-top:4px;">The tech is asked for these at the next visit.</div></div>`;
+  const ats = g.noTransferSwitch
+    ? `None: ${esc(g.noTransferSwitchReason)}${admin ? ` <button type="button" class="link-btn" onclick="setNoTransferSwitch(this, ${g.id}, false)">Undo</button>` : ''}`
+    : esc([g.atsMake, g.atsModel, g.atsAmps != null ? g.atsAmps + ' A' : ''].filter(Boolean).join(' ') || '—');
+  return `${missing}
+    <div class="form-group" style="margin-top:12px;"><label>Unit details</label>
+      <div class="unit-facts">
+        <div>kW <b>${esc(unitFieldText(g, 'kw'))}</b></div><div>Fuel <b>${esc(unitFieldText(g, 'fuelType'))}</b></div>
+        <div style="grid-column:1/-1;">Transfer switch <b>${ats}</b></div>
+      </div>
+      ${admin && !g.noTransferSwitch ? `<details class="nts-form"><summary>No transfer switch at this unit…</summary>
+        <div class="fu-form"><input type="text" id="nts-reason" maxlength="500" placeholder="Why (e.g. manual interlock)" aria-label="Why there's no transfer switch">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="setNoTransferSwitch(this, ${g.id}, true)">Save</button></div></details>` : ''}
+    </div>
+    <div class="form-group"><label>Unit photos</label><div class="slot-grid">${SLOTS.map(([slot, label, required])=>slotTileHtml(g, slot, label, required, admin)).join('')}</div></div>
+    <div class="form-group"><label>Location</label>${pinDetailHtml(g)}</div>`;
+}
+function slotTileHtml(g, slot, label, required, admin){
+  const cur = (g.slots || {})[slot];
+  const off = g.noTransferSwitch && ATS_SLOTS.includes(slot);
+  const gap = (g.missing || []).find(m=>m.item===slot);
+  let body;
+  if(cur){
+    const url = `/api/attachments/${cur.attachmentId}/file`;
+    body = `<a href="${url}" target="_blank" rel="noopener"><img src="${url}" alt="${esc(label)}" loading="lazy"></a>
+      <div class="slot-meta">${fmtDate(cur.date)}${cur.earlier ? ` · ${cur.earlier} earlier` : ''} · <a href="${url}?download=1">Download</a></div>`;
+  } else {
+    body = `<div class="slot-empty">${off ? 'Not needed (no transfer switch)' : gap && gap.state==='excused' ? `Couldn’t: ${esc(gap.reason)}${gap.note ? ` (${esc(gap.note)})` : ''}` : required ? 'Missing' : 'Not taken'}</div>`;
+  }
+  return `<div class="slot-tile${!cur && required && !off ? ' needed' : ''}"><div class="slot-label">${esc(label)}${required ? '' : ' <span class="sub-cell">(optional)</span>'}</div>${body}
+    ${admin && !off ? `<label class="link-btn slot-up"><input type="file" accept="image/*" data-slot="${slot}" onchange="uploadSlotPhoto(this, ${g.id})">${cur ? 'Replace' : 'Add'}</label>` : ''}</div>`;
+}
+async function uploadSlotPhoto(input, genId){
+  const file = input.files && input.files[0];
+  input.value = '';
+  if(!file) return;
+  const slot = input.dataset.slot, size = (SLOTS.find(s=>s[0]===slot) || [])[3];
+  try {
+    const ready = await preparePhoto(file, size);
+    const body = new FormData();
+    body.append('file', new Blob([ready.data], {type: ready.type}), ready.name);
+    mergeGenerator(await apiCall(`/generators/${genId}/slot-photos?slot=${encodeURIComponent(slot)}`, {method:'POST', body}));
+    render();
+    showToast(`${SLOT_LABELS[slot]} photo saved. Any earlier one is kept in history.`);
+  } catch(err){ await handleSaveError(err); }
+}
+function assignSlot(select, attId){
+  const slot = select.value;
+  if(!slot) return;
+  return exclusive(select, async ()=>{
+    try {
+      mergeGenerator(await apiCall(`/attachments/${attId}/slot`, {method:'POST', body: JSON.stringify({slot})}));
+      render();
+      showToast(`Now the ${SLOT_LABELS[slot].toLowerCase()} photo.`);
+    } catch(err){ select.value = ''; await handleSaveError(err); }
+  });
+}
+function setNoTransferSwitch(btn, genId, none){
+  const reasonEl = document.getElementById('nts-reason');
+  const reason = none && reasonEl ? reasonEl.value.trim() : '';
+  if(none && !reason){ showToast('Say why there is no transfer switch.'); if(reasonEl) reasonEl.focus(); return; }
+  return exclusive(btn, async ()=>{
+    try {
+      mergeGenerator(await apiCall(`/generators/${genId}/transfer-switch`, {method:'PUT', body: JSON.stringify({none, reason})}));
+      render();
+      showToast(none ? 'Marked: no transfer switch.' : 'Transfer switch details are asked for again.');
+    } catch(err){ await handleSaveError(err); }
+  });
+}
+function pinDetailHtml(g){
+  const editing = state.modal && state.modal.pinEdit;
+  const p = g.pin;
+  const text = p ? `Pinned ${p.method === 'gps' ? `by GPS${p.accuracyM != null ? ` (±${Math.round(p.accuracyM)} m)` : ''}` : 'on the map'} by ${esc(p.by || '—')}${p.at ? ` on ${fmtDate(p.at.slice(0,10))}` : ''}.`
+                 : 'No pin yet: the map uses the address.';
+  if(!editing){
+    return `<div class="sub-cell">${text}</div>
+      ${can('generators.edit') ? `<div style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-ghost btn-sm" onclick="state.modal.pinEdit=true; render();">${p ? 'Adjust on the map' : 'Pin it on the map'}</button>
+        ${p ? `<button type="button" class="btn btn-ghost btn-sm" onclick="clearPin(this, ${g.id})">Remove pin</button>` : ''}</div>` : ''}`;
+  }
+  return `<div class="sub-cell">Move the map until the cross is on the generator, then save. Aerial photos: USGS.</div>
+    <div id="pin-map-slot" class="pin-map" data-gen="${g.id}"><div class="gen-map-loading">Loading map…</div></div>
+    <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;">
+      <button type="button" class="btn btn-primary btn-sm" onclick="savePinFromMap(this, ${g.id})">Save pin here</button>
+      <button type="button" class="btn btn-secondary btn-sm" onclick="state.modal.pinEdit=false; render();">Cancel</button></div>`;
+}
+const USGS_IMAGERY = 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}';
+let pinMap = null;
+// The pin map is made fresh each time the detail renders (a new element), centred on the pin, else the
+// unit's spot on the generator map, else southern Maine.
+async function mountPinMap(){
+  const slot = document.getElementById('pin-map-slot');
+  if(!slot){ if(pinMap){ pinMap.remove(); pinMap = null; } return; }
+  if(slot.dataset.mounted) return;
+  slot.dataset.mounted = '1';
+  try { await loadLeaflet(); } catch(err){ slot.innerHTML = `<div class="gen-map-loading">${esc(err.message)}</div>`; return; }
+  const g = state.generators.find(x=>x.id === +slot.dataset.gen);
+  if(!g || !document.body.contains(slot)) return;
+  let center = g.pin ? [g.pin.lat, g.pin.lng] : null, zoom = 18;
+  if(!center){
+    try { if(!state.mapData) state.mapData = await apiCall('/generator-map'); } catch(e){}
+    const pt = state.mapData && state.mapData.points.find(x=>x.generatorId === g.id);
+    center = pt ? [pt.lat, pt.lng] : MAP_HOME; zoom = pt ? 17 : 9;
+  }
+  if(pinMap) pinMap.remove();
+  slot.innerHTML = '';
+  const el = document.createElement('div');
+  el.className = 'gen-map-canvas';
+  slot.appendChild(el);
+  slot.insertAdjacentHTML('beforeend', '<div class="pin-cross" aria-hidden="true"></div>');
+  pinMap = L.map(el, {zoomControl: true}).setView(center, zoom);
+  const aerial = L.tileLayer(USGS_IMAGERY, {maxNativeZoom: 16, maxZoom: 20, attribution: 'Imagery: USGS The National Map'}).addTo(pinMap);
+  const streets = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {maxNativeZoom: 19, maxZoom: 20,
+    referrerPolicy: 'strict-origin-when-cross-origin', attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'});
+  // Shown open: the vendored Leaflet has no image files, so the folded control would be a blank square.
+  L.control.layers({'Aerial (USGS)': aerial, 'Streets': streets}, null, {position: 'topright', collapsed: false}).addTo(pinMap);
+}
+function savePinFromMap(btn, genId){
+  if(!pinMap) return;
+  const c = pinMap.getCenter();
+  return exclusive(btn, async ()=>{
+    try {
+      mergeGenerator(await apiCall(`/generators/${genId}/pin`, {method:'PUT', body: JSON.stringify(
+        {lat: +c.lat.toFixed(7), lng: +c.lng.toFixed(7), method: 'manual'})}));
+      state.mapData = null;  // the generator map moves the unit to its pin
+      state.modal.pinEdit = false;
+      render();
+      showToast('Pin saved. The generator map uses it from now on.');
+    } catch(err){ await handleSaveError(err); }
+  });
+}
+function clearPin(btn, genId){
+  return exclusive(btn, async ()=>{
+    try {
+      mergeGenerator(await apiCall(`/generators/${genId}/pin`, {method:'DELETE'}));
+      state.mapData = null;
+      render();
+      showToast('Pin removed: the map uses the address again.');
+    } catch(err){ await handleSaveError(err); }
+  });
+}
+
 function attachmentRowHtml(a, genId){
   let preview;
   if(a.kind === 'image' && a.contentType !== 'image/heic'){
@@ -3234,7 +3936,9 @@ function attachmentRowHtml(a, genId){
     ${preview}
     <div style="flex:1;min-width:0;">
       <div style="font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(a.filename)}</div>
-      <div class="sub-cell">Uploaded by ${esc(a.uploadedBy)||'—'} on ${fmtDate(a.uploadedAt)}</div>
+      <div class="sub-cell">Uploaded by ${esc(a.uploadedBy)||'—'} on ${fmtDate(a.uploadedAt)}${a.slot ? ` · ${esc(SLOT_LABELS[a.slot] || a.slot)}${a.replacedAt ? ' (replaced)' : ''}` : ''}</div>
+      ${can('generators.manage_info') && a.kind === 'image' && !a.slot ? `<select class="slot-assign" aria-label="Use this photo as a unit photo" onchange="assignSlot(this, ${a.id})">
+        <option value="">Use as unit photo…</option>${SLOTS.map(([k, l])=>`<option value="${k}">${esc(l)}</option>`).join('')}</select>` : ''}
     </div>
     ${can('attachments.delete') ? `<button class="btn btn-danger btn-sm" onclick="deleteAttachment(${a.id}, ${genId})">Delete</button>` : ''}
   </div>`;
@@ -3263,16 +3967,51 @@ function generatorFormHtml(editId, presetCustomerId){
         <div class="form-group">
           <label>Make <span class="required">*</span></label>
           <input type="text" name="make" required maxlength="200" value="${g?esc(g.make):''}" placeholder="e.g. Generac">
+          <div class="sub-cell" style="margin-top:4px;">Only the make is required: leave unknown details blank.</div>
         </div>
         <div class="form-group">
-          <label>Model <span class="required">*</span></label>
-          <input type="text" name="model" required maxlength="200" value="${g?esc(g.model):''}" placeholder="e.g. Guardian 22kW">
+          <label>Model</label>
+          <input type="text" name="model" maxlength="200" value="${g?esc(g.model):''}" placeholder="e.g. Guardian 22kW">
+          ${genFormDisputeHtml(g, 'model')}
         </div>
       </div>
-      <div class="form-group">
-        <label>Serial number <span class="required">*</span></label>
-        <input type="text" name="serial" required maxlength="200" value="${g?esc(g.serial):''}">
+      <div class="form-row">
+        <div class="form-group">
+          <label>Serial number</label>
+          <input type="text" name="serial" maxlength="200" value="${g?esc(g.serial):''}" placeholder="Leave blank if unknown">
+          ${genFormDisputeHtml(g, 'serial')}
+        </div>
+        <div class="form-group">
+          <label>kW</label>
+          <input type="text" name="kw" inputmode="decimal" maxlength="7" value="${g && g.kw != null ? esc(g.kw) : ''}" placeholder="e.g. 22">
+          ${genFormDisputeHtml(g, 'kw')}
+        </div>
+        <div class="form-group">
+          <label>Fuel</label>
+          <select name="fuelType"><option value="">Unknown</option>
+            ${Object.entries(FUEL_LABELS).map(([k,l])=>`<option value="${k}" ${g && g.fuelType===k?'selected':''}>${l}</option>`).join('')}</select>
+          ${genFormDisputeHtml(g, 'fuelType')}
+        </div>
       </div>
+      ${g && g.noTransferSwitch
+        ? `<div class="notice">No transfer switch: ${esc(g.noTransferSwitchReason)}. Its details aren’t asked for. Change this on the unit’s details.</div>`
+        : `<div class="form-row">
+        <div class="form-group">
+          <label>Transfer switch make</label>
+          <input type="text" name="atsMake" maxlength="200" value="${g?esc(g.atsMake):''}">
+          ${genFormDisputeHtml(g, 'atsMake')}
+        </div>
+        <div class="form-group">
+          <label>Transfer switch model</label>
+          <input type="text" name="atsModel" maxlength="200" value="${g?esc(g.atsModel):''}">
+          ${genFormDisputeHtml(g, 'atsModel')}
+        </div>
+        <div class="form-group">
+          <label>Amps</label>
+          <input type="text" name="atsAmps" inputmode="numeric" maxlength="4" value="${g && g.atsAmps != null ? esc(g.atsAmps) : ''}">
+          ${genFormDisputeHtml(g, 'atsAmps')}
+        </div>
+      </div>`}
       <div class="form-group">
         <label>Site address</label>
         <textarea name="physicalAddress" maxlength="5000" placeholder="Street, City, State, ZIP">${g ? esc(g.physicalAddress) : (lockedCust ? esc(lockedCust.physicalAddress) : '')}</textarea>
@@ -3319,7 +4058,7 @@ function uploadAttachmentFormHtml(genId){
   return `
   <div class="modal">
     <h2>Upload file</h2>
-    <div class="modal-sub">${g? esc(g.make)+' '+esc(g.model)+' — S/N '+esc(g.serial) : ''}</div>
+    <div class="modal-sub">${g? esc(unitLabel(g)) : ''}</div>
     <form onsubmit="submitAttachmentUpload(event, ${genId})">
       <div class="form-group">
         <label>File <span class="required">*</span></label>
@@ -3341,7 +4080,7 @@ function transferFormHtml(genId){
   return `
   <div class="modal">
     <h2>Transfer generator</h2>
-    <div class="modal-sub">${esc(g.make)} ${esc(g.model)} — S/N ${esc(g.serial)}</div>
+    <div class="modal-sub">${esc(unitLabel(g))}</div>
     <div class="transfer-banner">Currently linked to <b>${esc(current?current.name:'Unknown')}</b>. Transferring moves this unit — and its full service history — to a new customer card. Use this when a home changes hands.</div>
     ${options.length===0 ? `<p style="font-size:13.5px;color:var(--ink-soft);">There's no other customer to transfer to yet. Add a new customer first.</p>
       <div class="modal-actions"><button class="btn btn-secondary" onclick="closeModal()">Close</button></div>` :
@@ -3372,7 +4111,7 @@ function serviceRecordDetailHtml(historyId){
   return `
   <div class="modal sr-modal">
     <h2>Service record ${followUpBadgeHtml(r)}</h2>
-    <div class="modal-sub">${esc(r.make)} ${esc(r.model)} — S/N ${esc(r.serial)}${cust ? ` · ${esc(cust.name)}` : ''}</div>
+    <div class="modal-sub">${esc(unitLabel(r))}${cust ? ` · ${esc(cust.name)}` : ''}</div>
     <div class="field-row"><div class="field-label">Date</div><div class="field-value">${fmtDate(r.date)}</div></div>
     <div class="field-row"><div class="field-label">Next service</div><div class="field-value">${r.nextServiceDate ? fmtDate(r.nextServiceDate) : '—'}</div></div>
     <div class="field-row"><div class="field-label">Notes</div><div class="field-value" style="white-space:pre-wrap;">${esc(r.notes) || 'Routine service.'}</div></div>

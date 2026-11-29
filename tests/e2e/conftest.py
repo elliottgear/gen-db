@@ -71,3 +71,25 @@ def switchable(db, context, tech):
         srv.stop()
     except Exception:
         pass
+
+
+REQUIRED_SLOTS = ('gen_overview', 'gen_nameplate', 'ats_overview', 'ats_nameplate')
+COMPLETE_FIELDS = {'kw': 22, 'fuelType': 'natural_gas', 'atsMake': 'Generac', 'atsModel': 'RXSW200A3', 'atsAmps': 200}
+
+
+@pytest.fixture
+def make_complete_generator(make_generator, admin):
+    """A unit with every v0.12.0 detail and the four required photos on file: its service form has no
+    Missing info section, so Save works as it did before v0.12.0."""
+    from tests.helpers import JPEG, multipart_body
+
+    def make(**fields):
+        g = make_generator(**{**COMPLETE_FIELDS, **fields})
+        body, ctype = multipart_body([('file', 'p.jpg', 'image/jpeg', JPEG)])
+        for slot in REQUIRED_SLOTS:
+            status, g = admin.json('POST', f"/api/generators/{g['id']}/slot-photos?slot={slot}", raw=body,
+                                   headers={'Content-Type': ctype})
+            assert status == 200, g
+        assert g['complete'], g['missing']
+        return g
+    return make

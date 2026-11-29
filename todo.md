@@ -85,11 +85,15 @@ Severity: **P0** fix now · **P1** fix before relying on the feature · **P2** s
 - [ ] `idempotency_keys` grows by one row per save; prune rows older than a year if it ever matters.
 
 ### Fill the gaps at the visit (v0.11.0 → v0.12.0)
-- [ ] **v0.12.0 (next):** incomplete generators (model/serial/kW/fuel/transfer switch blank = NULL),
-  migration 14 rebuilds `generators` (foreign keys OFF: history and attachments cascade), photo slots,
-  "Missing info" at the visit, office lists, digest line, location pin. Plan:
-  `~/.claude/plans/1-yes-we-can-wild-hoare-of-28b812be-88db-4c09-bf05-eacd6b6b6b53.md`. Before deploying
-  it: run `backup.py` on prod and take a Railway volume snapshot.
+- [x] **v0.12.0** (2026-11-29): units with gaps, photo slots, Missing info at the visit, office list,
+  digest line, pin, customer search in the service form. Migration 14 rebuilt `generators`.
+- [ ] **Field test F on a real iPhone (v0.12.0):** Home Screen, airplane mode at a unit: 4 required photos +
+  1 optional, fill the missing details, pin it, lock the phone 5 min, reopen, signal on. Expect one record,
+  photos legible, pin within ~10 m on the USGS layer, nothing asked twice. Also check the customer search
+  field stays above the keyboard.
+- [ ] USGS aerial tiles stop at zoom 16 (~2.4 m/pixel); the pin map upscales past that. Good to a few
+  metres, not to the pad. If that's not enough, consider Maine's own orthoimagery (another vendor).
+- [ ] Manual pin adjusting needs signal (map tiles aren't cached); "Pin generator here" works offline.
 - [ ] **Out of scope (later releases):** the import itself (QuickBooks, Kohler warranty registrations,
   paper); AI reading of nameplates; the customer report card (it will use the problem photos); owner-
   of-record lookups; limiting what technicians see.

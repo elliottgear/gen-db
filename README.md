@@ -35,6 +35,7 @@ accounts; there is no public signup.
 | `photos.py` | Cleans every stored photo: strips EXIF/GPS/XMP, applies the orientation, HEIC → JPEG, caps the size |
 | `sw.js` | Service worker: the offline shell (page + last-loaded data), see Working offline |
 | `matching.py` | Fuzzy matcher: appointment requests → existing customers/generators |
+| `unit_info.py` | What a unit is missing (details, photo slots), excuses, disputes, applying what a visit filled in |
 | `turnstile.py` | Cloudflare Turnstile token check for the request page |
 | `geocoding.py` | Generator map: addresses → coordinates via the US Census batch geocoder, cached in `geocodes` |
 | `create_user.py` | CLI for logins: create, reset password, change role |
@@ -148,8 +149,21 @@ wheels on Linux/Python 3.12, and be pinned exactly in `requirements.txt`. Add it
 
 - **customers** — name (required), email, phone, physical/billing address,
   notes, `created_by` / `updated_by`.
-- **generators** — belongs to one customer. Make, model, serial (required),
-  site address, install / last service / next service dates, installer, notes.
+- **generators** — belongs to one customer. Make (required); model, serial, kW (1–2000, one decimal),
+  fuel (`natural_gas` / `lp`), transfer switch make / model / amps (30–4000), install date may be
+  unknown (NULL). `no_transfer_switch` + reason; a location pin (`pin_lat/lng/accuracy_m/method/set_by/set_at`,
+  method `gps` or `manual`). Site address, last / next service dates, installer, notes. Migration 14
+  rebuilt the table (v0.12.0).
+- **Unit completeness** (`unit_info.py`): complete = model, serial, kW, fuel, transfer switch make/model/amps
+  and the four required photo slots (generator overview + nameplate, transfer switch overview +
+  nameplate); "no transfer switch" drops the switch's part. Optional slots: controller, battery, fuel,
+  access. A slot's current photo is the one not replaced (`replaced_at` NULL); a retake keeps the old one.
+- **generator_slot_excuses** — required photos a tech couldn't take (reason `no_access` / `locked` /
+  `unreadable` / `other` + note), resolved when a photo fills the slot. Still counts as missing.
+- **generator_field_status** — per unit and field: `on_photo` (a nameplate photo shows it; the office
+  types it), `excused`, or `disputed` (a visit's value clashed with what's on file: duplicate serial, or
+  changed by the office since; `proposed_value` waits for the office). Cleared when the field is filled
+  (or, for disputes, when the office decides with `resolveDisputes`).
 - **generator_history** — event log per generator (`Added to registry`,
   `Installed`, `Serviced`, `Transferred`). `Serviced` rows carry the invoicing
   fields `invoiced`, `invoiced_by`, `invoiced_at`.
@@ -191,7 +205,9 @@ Business rules enforced by the backend:
 - The next service date must be after the service date (or the last service date when editing a
   generator). Editing a generator only checks this when its dates change.
 - Editing a generator's service dates directly appends a `Service dates edited` entry.
-- Make + serial must be unique (case-insensitive).
+- Make + serial must be unique (case-insensitive) when the serial is known: a partial unique index
+  (`generators_make_serial`), with the app's own check for a friendly 409.
+- A visit never fails because of the unit's details: clashes are kept aside as disputed for the office.
 - Dates must be `YYYY-MM-DD`; text fields are length-limited. "Today" is always
   the date in Maine (US Eastern).
 - Edits send back the record's `updatedAt`; if someone else saved in between,
@@ -223,6 +239,7 @@ server is what enforces it.
 | Edit or delete anyone's service records until they're invoiced (`service.edit_any`) | | ✓ |
 | Mark / un-mark service records as invoiced (`service.invoice`) | | ✓ |
 | Mark a service follow-up handled (`service.follow_up`) | | ✓ |
+| Mark "no transfer switch" or set unit photos outside a visit (`generators.manage_info`); techs do both at a visit | | ✓ |
 | Save an email address on their own account (`account.edit`) | ✓ | ✓ |
 | Receive email notifications (`notifications.receive`) | | ✓ |
 | View and handle appointment requests (`requests.manage`) | | ✓ |
@@ -332,7 +349,11 @@ Every endpoint except login/logout/me and the public request submission requires
 | GET/PUT/DELETE | `/api/generators/:id` | Read / update / delete |
 | GET | `/api/generator-map` | `{points: [{generatorId, lat, lng, from: site\|customer}], unplaced: [{generatorId, reason: no_address\|incomplete\|not_found\|pending}]}`; no names or contact details |
 | POST | `/api/generators/:id/transfer` | `{newCustomerId, note}` |
-| POST | `/api/generators/:id/service-records` | `{serviceDate, nextServiceDate, notes, clientId?, checklistVersion, answers, photos?}` → generator + `serviceRecordId`. `photos`: `[{clientId, checklistItem}]`, the photos that will follow (max 40). `answers` may be left out only for a visit before today (paper entry). A repeated `clientId` returns the saved record (`replayed: true`) |
+| PUT | `/api/generators/:id/transfer-switch` | `{none: bool, reason}` — `generators.manage_info` |
+| PUT/DELETE | `/api/generators/:id/pin` | `{lat, lng, accuracyM?, method: gps\|manual}` / remove — `generators.edit` |
+| POST | `/api/generators/:id/slot-photos?slot=` | multipart photo for a slot (online) — `generators.manage_info`; the previous one stays in history |
+| POST | `/api/attachments/:id/slot` | `{slot}`: use a photo already on file as a slot's photo — `generators.manage_info` |
+| POST | `/api/generators/:id/service-records` | `{serviceDate, nextServiceDate, notes, clientId?, checklistVersion, answers, photos?, unit?}` → generator + `serviceRecordId`. `photos`: `[{clientId, checklistItem}]` or `[{clientId, slot}]`, the photos that will follow (max 40). `unit`: `{fields: {key: {value, was} \| {excuse: {reason, note}} \| {onPhoto: true}}, slots: {slot: {excuse}}, noTransferSwitch: {reason}, pin}` — what the tech filled in; never refused for clashes (they become disputed). `answers` may be left out only for a visit before today (paper entry). A repeated `clientId` returns the saved record (`replayed: true`) |
 | PUT | `/api/service-records/:id` | `{serviceDate, nextServiceDate, notes, answers?, clientId?, expectedUpdatedAt?}`: edit a visit until it's invoiced (409 after); the logger or `service.edit_any`. Answers are judged by the record's own checklist version; leaving them out keeps them. If it's the unit's latest visit, the generator's last/next dates follow |
 | POST | `/api/service-records/:id/follow-up` | `{handled: bool, note?}`: admins (`service.follow_up`); works after invoicing |
 | GET | `/api/checklist-versions` | Every checklist version `{id, items, createdAt, createdBy, note}` |
@@ -364,11 +385,16 @@ requests (needed for video on iOS Safari) and are cached by the browser.
 - **Customers** — searchable list → customer detail (contact, addresses,
   generator cards with Log service / Edit / Transfer / Upload / Remove).
 - **Generators** — every unit across customers, with search plus brand and
-  status filters. Clicking a row opens a detail modal with attachments and
-  history. The **Map** tab shows the same filtered units as pins colored by status (one pin per
+  status filters. Clicking a row opens a detail modal with the unit's details and what's missing, its
+  photo slots (admins: add / replace / "use as…" / no transfer switch), its location pin (adjust it over
+  USGS aerial photos, tiles up to zoom 16, then upscaled), attachments and history. The **Missing info**
+  tab lists incomplete units with a "Show" filter (each detail and photo, needs typing, disputed,
+  couldn't at the visit) and counts; "Needs typing" shows the nameplate photo next to the fields to type,
+  "Disputed" offers "Use the tech's" / "Keep what's on file". The **Map** tab shows the same filtered units as pins colored by status (one pin per
   address, colored by its most urgent unit); click a pin to list its units and open one. Under the
   map: a legend with counts, and how many couldn't be placed and why ("Show them" lists them).
-  - Location: the generator's site address, else its customer's physical address.
+  - Location: the unit's pin if it has one (v0.12.0), else the generator's site address, else its
+    customer's physical address.
   - Coordinates come from the **US Census batch geocoder** (free, no key). A background thread
     looks up new or edited addresses every 2 minutes and caches each answer in `geocodes` (found,
     not found, incomplete, or failed; failures are retried after an hour). Only street, town,

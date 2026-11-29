@@ -2,6 +2,45 @@
 
 Newest first. Versioning rules are in `README.md` (Versioning).
 
+## 0.12.0 — 2026-11-29
+
+Ready for units on file with gaps (the coming import): the tech fills them in at the next visit.
+
+- **Units can be on file with details unknown.** Only the make is required. Model, serial, kW, fuel
+  (natural gas / LP), transfer switch make, model and amps, and install date can be blank; blank is
+  stored as unknown (NULL), never a placeholder. Units with no serial don't clash; a make + serial pair
+  is unique, checked by the database itself.
+- **Every unit says what it's missing**, e.g. "Missing: serial, transfer switch overview photo". A unit
+  is complete with every detail above and the four required photos: generator overview and nameplate,
+  transfer switch overview and nameplate. A unit can be marked **No transfer switch** (with why), which
+  drops the switch's details and photos.
+- **At the visit:** when the unit has gaps, the service form opens with **Missing info for this unit**
+  first: the missing details and photos. Save stays blocked, with a count ("2 of 4 photos still
+  needed"), until each is filled in or excused with "Couldn't…" + a reason (no access, locked, plate
+  unreadable, other + note). Excused items stay on the office's list and are asked for again next
+  visit. A nameplate photo stands in for the details printed on it: they go on the office's "Needs
+  typing" list. Optional photos (controller, battery, fuel supply, how to get there), retakes of photos
+  on file (the old one is kept) and a GPS pin are under **More photos (optional)**. All of it is part of
+  the draft and is sent from the phone like the v0.11.0 photos, signal or not.
+- **Never refused for the office's changes:** a detail typed at a visit that clashes with what's on file
+  (another unit already has that serial, or the office changed it meanwhile) is kept aside as
+  "disputed"; the visit is saved and the office decides.
+- **Office:** a **Missing info** tab on Generators (filter by what's missing, with counts), where nameplate
+  photos sit next to the fields to type and disputes are decided. The unit's details show its photo
+  slots (download with a readable name, e.g. `Generac-Guardian22kW-SN301234-gen_nameplate-2026-11-29.jpg`;
+  files on disk keep random names), its location, and the missing list. Admins can add or replace a slot
+  photo, use a photo already on file as one, and mark "no transfer switch" (new permission
+  `generators.manage_info`).
+- **Location pin:** "Pin generator here" at the visit uses the phone's GPS (works with no signal); a fix
+  worse than 25 m waits for "Use anyway". Anyone can adjust the pin on the map over USGS aerial photos.
+  The Generators map uses the pin when there is one.
+- **Log service record finds the customer by search** (name, phone, street) instead of a long dropdown;
+  works offline. Phone matching needs 4+ digits (so an area code alone matches no one), also on the
+  Customers page.
+- Weekly digest: "Units missing info: N of M" and the photo storage used.
+- Migration 14 rebuilds the `generators` table (every row and value kept) and adds
+  `generator_slot_excuses` and `generator_field_status`.
+
 ## 0.11.1 — 2026-11-29
 
 - **Fix: forms slid left and right on iPhone.** Scrolling the service form (and any other form or
